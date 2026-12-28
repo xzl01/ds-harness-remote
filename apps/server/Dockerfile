@@ -28,7 +28,7 @@ RUN rm -rf /out/node_modules/@ds-harness-remote/protocol \
     && chmod -R a+rX /out
 
 FROM node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400 AS runtime
-RUN rm -rf /usr/local/lib/node_modules /opt/yarn-* /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/yarn* /usr/local/bin/corepack
+RUN apk --no-cache upgrade && rm -rf /usr/local/lib/node_modules /opt/yarn-* /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/yarn* /usr/local/bin/corepack
 ENV NODE_ENV=production \
     DSH_SERVER_HOST=0.0.0.0 \
     DSH_SERVER_PORT=8080 \

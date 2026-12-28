@@ -90,7 +90,7 @@ docker compose -f compose.yaml -f compose.friends.yaml -f compose.images.yaml up
 node --env-file=.env check-dual.mjs --friends
 ```
 
-Keep all three files for future commands, including `restart edge`. The artifact pins both images in `.env.example` with `DSH_IMAGE_TAG=sha-<full commit>`. Copy the new bundle's `DSH_IMAGE_TAG`, `DSH_SERVER_DIGEST` and `DSH_GATEWAY_DIGEST` together when upgrading. Keep your existing credentials and relay master key. A tag is required. Actions scans both architectures of both services and Caddy, saves CycloneDX and Trivy reports and blocks promotion for fixable high or critical findings. The AMD64 HTTPS check verifies a personal DSH Go dial.
+Keep all three files for future commands, including `restart edge`. The artifact pins all three images in `.env.example` with `DSH_IMAGE_TAG=sha-<full commit>`. Copy the new bundle's `DSH_IMAGE_TAG`, `DSH_SERVER_DIGEST`, `DSH_GATEWAY_DIGEST` and `DSH_EDGE_DIGEST` together when upgrading. Keep your existing credentials and relay master key. A tag is required. Actions scans both architectures of both services and the rebuilt Caddy edge, saves CycloneDX and Trivy reports and blocks promotion for fixable high or critical findings. The AMD64 HTTPS check verifies a personal DSH Go dial.
 
 Replace the old example password before upgrading. Web administration writes and personal relay operations require the acting user's current password each time. At the default log level, look for `security_audit` in the server logs.
 

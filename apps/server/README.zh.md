@@ -102,13 +102,13 @@ docker compose -f compose.yaml -f compose.friends.yaml -f compose.images.yaml up
 node --env-file=.env check-dual.mjs --friends
 ```
 
-部署包的 `.env.example` 已固定对应的 `DSH_IMAGE_TAG=sha-<完整提交号>`。更新时保留原有密码、IP、证书目录及中继主密钥，只从同一个新部署包复制 `DSH_IMAGE_TAG`、`DSH_SERVER_DIGEST`、`DSH_GATEWAY_DIGEST` 三行到原有 `.env`，替换旧值。摘要以 `@sha256:` 开头。未指定标签时拒绝启动。以后操作服务时保留全部三个 `-f` 参数，包括证书更新后的 `restart edge`。构建支持 Linux AMD64 和 ARM64。工作流在 main 相关源码变动或手动触发时运行，校验两种架构的清单并在 AMD64 上运行 HTTPS 检查后才更新 `latest`。
+部署包的 `.env.example` 已固定对应的 `DSH_IMAGE_TAG=sha-<完整提交号>`。更新时保留原有密码、IP、证书目录及中继主密钥，只从同一个新部署包复制 `DSH_IMAGE_TAG`、`DSH_SERVER_DIGEST`、`DSH_GATEWAY_DIGEST`、`DSH_EDGE_DIGEST` 四行到原有 `.env`，替换旧值。摘要以 `@sha256:` 开头。未指定标签时拒绝启动。以后操作服务时保留全部三个 `-f` 参数，包括证书更新后的 `restart edge`。构建支持 Linux AMD64 和 ARM64。工作流在 main 相关源码变动或手动触发时运行，校验两种架构的清单并在 AMD64 上运行 HTTPS 检查后才更新 `latest`。
 
 ### 安全升级
 
 - 先备份数据卷和原配置。必须替换旧示例密码，新密码去掉首尾空白后至少 12 位。服务端会拒绝旧示例值。部署者若更换密码，需要重新授权自己的设备。
 - 网页创建账号、重置密码、启停账号、调整权限、管理员撤销设备及个人中继操作都要再次输入**自己的当前密码**。这是逐次密码确认，不提供独立第二因子。默认日志级别下可用 `docker compose logs server | grep security_audit` 查看审计事件。日志用 SHA-256 标识操作者和目标，记录动作与时间，不记录密码和中继令牌。请将日志送往独立保存位置，云端管理员可改动本机记录。
-- 发布工作流扫描 server、gateway-relay、Caddy 的 AMD64 和 ARM64 镜像。存在已提供修复版本的高危或严重问题时停止推广。Actions 的 `image-security-*` 包含 Trivy 报告和 CycloneDX 清单。
+- 入口镜像 `edge` 从官方 Caddy 源码和更新后的 Go 依赖构建，继续使用原有证书和 Caddyfile。发布工作流扫描 server、gateway-relay、Caddy 的 AMD64 和 ARM64 镜像。存在已提供修复版本的高危或严重问题时停止推广。Actions 的 `image-security-*` 包含 Trivy 报告和 CycloneDX 清单。
 - **使用 Remote 插件时还须更新家庭主机上的插件**。仅更新云端容器无法改变现有主机的信任策略。保留原来已经固定的设备公钥，升级前请核对设备并撤销不认识的设备。新装插件不预填站点，已有安装请核对地址。远程终端默认关闭，确需终端时在主机手动开启，使用非管理员系统账号运行。CLI 需要显式设置 `DSH_REMOTE_SERVER`。
 - 新手机优先使用插件内的 DSH Go 扫码，在主机核对手机指纹后输入手机显示的确认码。普通账号直连也可以在主机配置 `approvedClientKeys` 数组，或给主机进程设置 `DSH_REMOTE_APPROVED_CLIENT_KEYS`（逗号分隔的完整公钥）后重启。自己的网页设备列表可复制客户端公钥，必须与手机端通过独立渠道核对。只凭中转提供的信息无法防范云端替换身份。预授权仅用于首次固定，移除预授权不会删除已固定的身份，丢失设备时还应撤销设备并清理本地信任。独立 DSH Go 桌面网关沿用原有桌面扫码流程，无需安装插件。
 

@@ -3,6 +3,9 @@ services:
   server:
     build: !reset null
     image: ghcr.io/xzl01/ds-harness-remote/server:${DSH_IMAGE_TAG:?Use the matching deployment bundle or set DSH_IMAGE_TAG}${DSH_SERVER_DIGEST:-}
+  edge:
+    build: !reset null
+    image: ghcr.io/xzl01/ds-harness-remote/edge:${DSH_IMAGE_TAG:?Use the matching deployment bundle or set DSH_IMAGE_TAG}${DSH_EDGE_DIGEST:-}
   gateway-relay:
     build: !reset null
     image: ghcr.io/xzl01/ds-harness-remote/gateway-relay:${DSH_IMAGE_TAG:?Use the matching deployment bundle or set DSH_IMAGE_TAG}${DSH_GATEWAY_DIGEST:-}
