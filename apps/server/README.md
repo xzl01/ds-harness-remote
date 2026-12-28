@@ -240,6 +240,35 @@ The existing data volume stores one hashed device observation per join in `<DSH_
 
 ## WebRTC and TURN
 
+### Optional self-hosted STUN
+
+LAN peers can connect using local addresses. Across networks, STUN helps peers discover their public mappings. Direct connectivity still depends on both networks. This example keeps TCP 9443 and adds UDP 9443 on the same IP. Leave the standalone `/ws/v1/p2p` route and TURN disabled if unused.
+
+Start STUN as a separate project in the deployment directory. The default bind address is loopback. The following configuration exposes a public UDP service. Allow UDP 9443 at the cloud firewall and apply source and rate limits as appropriate. The service handles STUN requests only and carries no session traffic.
+
+```bash
+printf 'DSH_STUN_BIND=0.0.0.0\nDSH_STUN_PORT=9443\n' > .env.stun
+docker compose --env-file .env.stun -p dsh-stun -f compose.stun.yaml up -d
+```
+
+Run the probe from a client network with the server's public IPv4 address. On timeout, check UDP ingress, VPN routing and container status. HTTPS reachability alone does not verify UDP.
+
+```bash
+DSH_PUBLIC_IP=203.0.113.10 DSH_STUN_PORT=9443 node check-stun.mjs
+```
+
+After the probe succeeds, update these entries in the main `.env` and rerun your original `docker compose … up -d --wait` command so Remote and the DSH Go relay load the new settings. A plain `restart` retains the previous container environment.
+
+```dotenv
+DSH_SERVER_WEBRTC_ENABLED=1
+DSH_SERVER_STUN_URLS=stun:203.0.113.10:9443
+DSH_SERVER_WEBRTC_FALLBACK_TIMEOUT_MS=5000
+```
+
+Try the 5-second setting above if direct Remote connections regularly hit the default 3-second deadline. This can delay fallback when direct paths are unavailable. A healthy relay may stay active after returning to home Wi-Fi. Once the network settles and the session is idle, disconnect and reconnect to the Host and check for LAN. DSH Go may skip direct attempts for about 45 seconds after a failure. To disable STUN, remove its URL and reapply the main configuration before replacing `up -d` with `down` in the STUN command.
+
+### Connection paths and TURN configuration
+
 The Server coordinates the same four paths as the hosted Server: `LAN -> P2P -> TURN -> Relay`.
 
 - It forwards WebRTC `signal.offer` / `signal.answer` / `signal.ice` between the two devices of an authorized connection, and forwards the initiator's `transport.selected` (including the legacy `lan -> p2p` downgrade for older Hosts).

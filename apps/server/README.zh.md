@@ -265,6 +265,35 @@ node --env-file=.env dist/main.js
 
 ## WebRTC 与 TURN
 
+### 可选的自建 STUN
+
+同一局域网内的设备可直接使用本地地址。跨网时，STUN 帮助双方发现公网映射地址，能否直连还取决于两端网络。以下示例保留原来的 TCP 9443，同时使用 UDP 9443。无需启用独立的 `/ws/v1/p2p` 或 TURN。
+
+在部署目录中单独启动 STUN。默认仅绑定本机，以下配置会公开 UDP 服务。请在云防火墙放行 UDP 9443，按需限制来源和速率。该服务只响应 STUN 请求，不转发会话流量。
+
+```bash
+printf 'DSH_STUN_BIND=0.0.0.0\nDSH_STUN_PORT=9443\n' > .env.stun
+docker compose --env-file .env.stun -p dsh-stun -f compose.stun.yaml up -d
+```
+
+在客户端网络运行自检，将示例 IP 换成服务器公网 IPv4。若超时，检查 UDP 入站、VPN 路由和容器状态。HTTPS 可用并不能证明 UDP 可达。
+
+```bash
+DSH_PUBLIC_IP=203.0.113.10 DSH_STUN_PORT=9443 node check-stun.mjs
+```
+
+成功后，在主服务的 `.env` 更新以下各项并重新执行原部署方式的 `docker compose … up -d --wait`，使 Remote 和 DSH Go 中继加载新配置。仅执行 `restart` 不会更新容器环境。
+
+```dotenv
+DSH_SERVER_WEBRTC_ENABLED=1
+DSH_SERVER_STUN_URLS=stun:203.0.113.10:9443
+DSH_SERVER_WEBRTC_FALLBACK_TIMEOUT_MS=5000
+```
+
+若 Remote 直连经常在默认的 3 秒超时，可试用上面的 5 秒设置。直连不可用时，等待中继的时间也会延长。切回家庭 Wi-Fi 后，已有的中继连接可能继续使用。等网络稳定，在空闲时断开主机再重连，查看是否显示 LAN。若刚发生直连失败，DSH Go 可能在约 45 秒内跳过重试。要停用 STUN，先移除对应 URL 并重新应用主服务配置，再用同一条 STUN 命令将 `up -d` 换成 `down`。
+
+### 连接路径与 TURN 配置
+
 Server 协调与托管 Server 相同的四条路径：`LAN -> P2P -> TURN -> Relay`。
 
 - 在已授权连接的两台设备之间转发 WebRTC `signal.offer` / `signal.answer` / `signal.ice`，并转发发起方的 `transport.selected`（包含对旧 Host 的 `lan -> p2p` 兼容降级）。

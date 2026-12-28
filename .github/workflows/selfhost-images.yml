@@ -189,7 +189,7 @@ jobs:
         run: |
           mkdir -p deploy
           cp compose.yaml compose.friends.yaml compose.images.yaml Caddyfile.friends \
-            .env.example check-dual.mjs dshctl admin-cli.mjs README.zh.md README.md deploy/
+            compose.stun.yaml check-stun.mjs .env.example check-dual.mjs dshctl admin-cli.mjs README.zh.md README.md deploy/
           printf '\nDSH_IMAGE_TAG=%s\nDSH_SERVER_DIGEST=%s\nDSH_GATEWAY_DIGEST=%s\nDSH_EDGE_DIGEST=%s\n' \
             "$DSH_IMAGE_TAG" "$DSH_SERVER_DIGEST" "$DSH_GATEWAY_DIGEST" "$DSH_EDGE_DIGEST" >> deploy/.env.example
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
