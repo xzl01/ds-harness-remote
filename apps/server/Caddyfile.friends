@@ -1,0 +1,24 @@
+{
+	admin off
+	auto_https off
+	default_sni {$PUBLIC_IP}
+}
+
+:8443 {
+	tls /certs/fullchain.pem /certs/privkey.pem
+
+	@gateway path /relay /relay/*
+	handle @gateway {
+		reverse_proxy gateway-relay:8787 {
+			header_up -Cookie
+			header_up -Authorization
+			header_up -Referer
+		}
+	}
+
+	handle {
+		reverse_proxy 127.0.0.1:8081 {
+			header_up X-Forwarded-For {remote_host}
+		}
+	}
+}

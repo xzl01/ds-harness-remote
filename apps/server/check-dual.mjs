@@ -1,10 +1,21 @@
 // Node 22.4+. Probe a deployed stack without an account or a paired device.
 import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
+import { isIPv4 } from 'node:net'
 
-const origin = new URL(process.env.DSH_SERVER_PUBLIC_URL || 'http://localhost:8080')
-const token = process.env.DSH_GO_RELAY_TOKEN
-if (!token?.trim()) throw new Error('Set DSH_GO_RELAY_TOKEN')
+const friends = process.argv.includes('--friends')
+if (friends && !isIPv4(process.env.DSH_PUBLIC_IP || '')) throw new Error('Set DSH_PUBLIC_IP to the public IPv4 address')
+const port = Number(process.env.DSH_HTTPS_PORT || '443')
+if (friends && (!Number.isInteger(port) || port < 1 || port > 65535)) throw new Error('Invalid DSH_HTTPS_PORT')
+const origin = new URL(friends
+  ? `https://${process.env.DSH_PUBLIC_IP}:${port}`
+  : process.env.DSH_SERVER_PUBLIC_URL || 'http://localhost:8080')
+const token = friends ? process.env.DSH_GO_PERSONAL_TOKEN : process.env.DSH_GO_RELAY_TOKEN
+const id = friends ? process.env.DSH_GO_PERSONAL_ID : undefined
+if (!friends && !token?.trim()) throw new Error('Set DSH_GO_RELAY_TOKEN')
+if (friends && (id || token) && (!/^[a-f0-9-]{36}$/.test(id ?? '') || !token?.trim())) {
+  throw new Error('For an authenticated check, set both DSH_GO_PERSONAL_ID and DSH_GO_PERSONAL_TOKEN')
+}
 const local = ['localhost', '127.0.0.1', '[::1]'].includes(origin.hostname)
 if (origin.protocol !== 'https:' && !(local && origin.protocol === 'http:')) {
   throw new Error('Use HTTPS or loopback HTTP for this check')
@@ -50,9 +61,14 @@ console.log('Remote HTTP, discovery and WebSocket OK')
 
 const health = await get('/relay/healthz')
 if (!health.ok || health.protocol !== 'dsh-go-relay/1') throw new Error('Unexpected Gateway Relay protocol')
+if (friends !== (health.mode === 'personal')) throw new Error('Unexpected relay mode. Check --friends and the Compose overlay.')
+if (friends && !id) {
+  console.log('Personal Gateway Relay control channel OK. No individual credentials supplied, skipping personal dial.')
+  process.exit(0)
+}
 // A random unregistered destination distinguishes a valid token from an open relay.
 const target = randomBytes(32).toString('base64url')
-const path = `/relay/v1/dial?id=${target}`
+const path = `/relay${id ? '/' + id : ''}/v1/dial?id=${target}`
 const dial = { type: 'dial', v: 1, target }
 await probe(path, dial, 'unauthorized')
 await probe(path, { ...dial, auth: token }, 'host-offline')

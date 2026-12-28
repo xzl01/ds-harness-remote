@@ -7,6 +7,7 @@ import { isIP } from 'node:net'
 import { z } from 'zod'
 import { MAX_DEVICE_NAME_LENGTH, deviceRegistrationRequestSchema, deviceRefreshRequestSchema, parseWireJson, registerOwnedRoleRequestSchema } from '@ds-harness-remote/protocol'
 import { ApiError, Store, hash, redactPersistError, secret } from './store.js'
+import { relayControl } from './relay-control.js'
 import { Gateway } from './gateway.js'
 import {
   PAIRING_PROTOCOL,
@@ -51,6 +52,7 @@ export interface Config {
   password: string
   dataFile: string
   publicUrl: string
+  relay?: { key: string; socket: string }
   trustedProxyIps?: readonly string[]
   helloTimeoutMs?: number
   webrtcFallbackTimeoutMs?: number
@@ -208,6 +210,7 @@ export function createRemoteServer(config: Config) {
     : (config.devicePairing ?? {})
   const pairingEnabled = pairingCfg.enabled !== false
   const store = new Store(config.dataFile, config.account.trim(), config.password, pairingEnabled, config.refreshPolicy)
+  const relay = config.relay && relayControl(store, config.relay)
   const assets = readAssets()
   const sessions = new Map<string, { account: string; expires: number }>()
   store.onAccountInvalidated = account => {
@@ -237,7 +240,10 @@ export function createRemoteServer(config: Config) {
     return account
   }
   function adminAuth(req: IncomingMessage) {
-    if (accountAuth(req) !== store.account) throw new ApiError('ADMIN_REQUIRED', 403)
+    if (!store.isAdmin(accountAuth(req))) throw new ApiError('ADMIN_REQUIRED', 403)
+  }
+  function protectAdmin(target: string) {
+    if (store.isAdmin(target)) throw new ApiError('ADMIN_PROTECTED', 403)
   }
   function authorizeOwner(req: IncomingMessage, id: string) {
     const account = accountAuth(req)
@@ -248,7 +254,7 @@ export function createRemoteServer(config: Config) {
     return store.authenticate(req.headers.authorization.slice(7))
   }
   function cookie(value: string, age: number): string { return `dsh_session=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${age}${url.protocol === 'https:' ? '; Secure' : ''}` }
-  const profile = (account: string) => ({ account, profile: { displayName: account }, isAdmin: account === store.account })
+  const profile = (account: string) => ({ account, profile: { displayName: account }, isAdmin: store.isAdmin(account), isOwner: account === store.account })
   const server = createServer({ requestTimeout: 15000, headersTimeout: 10000 }, (req, res) => {
     res.setHeader('Cache-Control', 'no-store')
     res.setHeader('X-Content-Type-Options', 'nosniff')
@@ -446,6 +452,28 @@ export function createRemoteServer(config: Config) {
       res.setHeader('Set-Cookie', cookie('', 0))
       json(res, 200, { status: 'ok' }); return
     }
+    if (relay && path === '/api/v1/account/relay' && (method === 'POST' || method === 'DELETE')) {
+      const account = accountAuth(req)
+      rate(`relay:${account}`, 10)
+      if (method === 'DELETE') {
+        await store.configureRelay(account, false, () => accountAuth(req))
+        json(res, 200, { enabled: false }); return
+      }
+      const { action } = z.strictObject({ action: z.enum(['issue', 'show']) }).parse(await body(req))
+      if (action === 'issue') await store.configureRelay(account, true, () => accountAuth(req))
+      const route = store.relayRoutes().find(r => r.account === account)
+      if (!route) throw new ApiError('RELAY_NOT_CONFIGURED', 404)
+      json(res, 200, { url: `${url.origin}/relay/${route.id}`, token: relay.token(route.id) }); return
+    }
+    if (method === 'PATCH' && path === '/api/v1/admin/roles') {
+      const authorize = () => {
+        if (accountAuth(req) !== store.account) throw new ApiError('OWNER_REQUIRED', 403)
+      }
+      authorize()
+      const { email, admin } = z.strictObject({ email: memberEmail, admin: z.boolean() }).parse(await body(req))
+      await store.setAdmin(email, admin, authorize)
+      json(res, 200, { status: 'ok' }); return
+    }
     if (path === '/api/v1/admin/accounts') {
       const authorize = () => adminAuth(req)
       authorize()
@@ -462,18 +490,23 @@ export function createRemoteServer(config: Config) {
       }
       if (method === 'PATCH') {
         const { email, ...change } = changeAccount.parse(await body(req))
-        await store.updateUser(email, change, authorize)
+        await store.updateUser(email, change, () => { authorize(); protectAdmin(email) })
         json(res, 200, { status: 'ok' }); return
       }
     }
     const adminDevice = /^\/api\/v1\/admin\/devices\/([^/]+)$/.exec(path)
     if (method === 'DELETE' && adminDevice) {
       adminAuth(req)
-      await store.revoke(adminDevice[1]!, { authorize: () => adminAuth(req), includeDisabled: true })
+      await store.revoke(adminDevice[1]!, { authorize: () => adminAuth(req), authorizeTarget: protectAdmin, includeDisabled: true })
       json(res, 200, { status: 'revoked' }); return
     }
     if (method === 'GET' && path === '/api/v1/account/devices') {
-      json(res, 200, { items: store.listForAccount(accountAuth(req)).map(d => descriptor(d)), serverUrl: url.origin, transport: gateway.webrtcEnabled ? 'webrtc' : 'relay' }); return
+      const account = accountAuth(req)
+      json(res, 200, {
+        items: store.listForAccount(account).map(d => descriptor(d)), serverUrl: url.origin,
+        transport: gateway.webrtcEnabled ? 'webrtc' : 'relay',
+        ...(relay ? { personalRelay: store.relayRoutes().some(r => r.account === account) } : {}),
+      }); return
     }
     const accountDeviceMatch = /^\/api\/v1\/account\/devices\/([^/]+)$/.exec(path)
     if (method === 'PATCH' && accountDeviceMatch) {
@@ -596,6 +629,7 @@ export function createRemoteServer(config: Config) {
   return {
     server, store, gateway, logger,
     close: async () => {
+      relay?.close()
       attentionWebhook?.close()
       gateway.close()
       const p2pClosed = p2p?.close()

@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { api, RequestError, type Account, type Device, type DeviceList } from './api'
 import { AdminPage, PasswordDialog } from './AdminPage'
 import { ThemeToggle } from './ThemeToggle'
+import { PersonalRelay } from './PersonalRelay'
 import { SiteFooter } from './SiteFooter'
 const { Paragraph, Text, Title } = Typography
 type PageProps = { account: Account; onSignedOut: () => void }
@@ -22,7 +23,7 @@ export function Dashboard({ account, admin, onSignedOut }: PageProps & { admin: 
     <Layout.Content className="product-content selfhost-content" id="main-content">
       <div className="app-area"><div className="workspace-view"><div className="hosts-page">
         {error && <Alert type="error" message={error} showIcon />}
-        {admin ? <AdminPage onSignedOut={onSignedOut} /> : <DevicesPage account={account} onSignedOut={onSignedOut} />}
+        {admin ? <AdminPage owner={!!account.isOwner} onSignedOut={onSignedOut} /> : <DevicesPage account={account} onSignedOut={onSignedOut} />}
       </div></div></div>
     </Layout.Content><SiteFooter />
   </>
@@ -89,13 +90,14 @@ function DevicesPage({ account, onSignedOut }: PageProps) {
   ]
   return <>
         <header className="workspace-page-header"><div><Title level={2}>我的设备</Title><Paragraph className="selfhost-account">{account.account}</Paragraph></div><Space className="workspace-page-actions" wrap>
-          {account.isAdmin ? <Button type="primary" href="/app/admin">管理后台</Button>
-            : <Button onClick={() => setChangingPassword(true)}>修改密码</Button>}
+          {account.isAdmin && <Button type="primary" href="/app/admin">管理后台</Button>}
+          {!account.isOwner && <Button onClick={() => setChangingPassword(true)}>修改密码</Button>}
           <Button onClick={() => void load()} loading={loading}>刷新</Button></Space></header>
         {changingPassword && <PasswordDialog mode="self" account={account.account}
           onClose={() => setChangingPassword(false)} onSuccess={() => window.location.assign('/app/login')} />}
         {error && <Alert className="selfhost-error" type="error" showIcon message={error} />}
         <Card className="page-card selfhost-connection" title="服务地址"><Paragraph><Text code className="selfhost-address">{result?.serverUrl ?? '加载中…'}</Text></Paragraph><Paragraph>Host 和客户端使用此地址。</Paragraph></Card>
+        {result?.personalRelay !== undefined && <PersonalRelay enabled={result.personalRelay} refresh={load} />}
         <Card className="page-card hosts-list-card" title="设备状态" extra={result ? <Text type="secondary">{devices.filter(d => d.online).length} / {devices.length} 台在线</Text> : undefined}>
           {!error && !loading && !devices.length ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无设备" /> : <Table<Device> rowKey="deviceId" columns={columns} dataSource={devices} loading={loading} pagination={false} scroll={{ x: 'max-content' }} />}
         </Card>

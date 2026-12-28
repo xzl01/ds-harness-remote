@@ -34,7 +34,7 @@ ENV NODE_ENV=production \
     DSH_SERVER_DATA_FILE=/data/state.json
 WORKDIR /app
 COPY --from=build --chown=node:node /out/ ./
-RUN mkdir /data && chown node:node /data
+RUN mkdir /data /relay-control && chown node:node /data /relay-control && chmod 700 /relay-control
 USER node
 # Resolve the actual server import graph in the final image, including protocol.
 RUN node --input-type=module -e "await import('./dist/server.js')"

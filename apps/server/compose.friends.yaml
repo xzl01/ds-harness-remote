@@ -1,0 +1,61 @@
+# Use with compose.yaml instead of compose.dual.yaml. Compose >= 2.24.4.
+services:
+  server:
+    ports: !override
+      - "${DSH_HTTPS_PORT:-443}:8443"
+    environment:
+      DSH_SERVER_HOST: 127.0.0.1
+      DSH_SERVER_PORT: "8081"
+      DSH_SERVER_PUBLIC_URL: https://${DSH_PUBLIC_IP:?Set the public IPv4 address}:${DSH_HTTPS_PORT:-443}
+      DSH_SERVER_TRUSTED_PROXY_IPS: 127.0.0.1
+      DSH_GO_RELAY_SOCKET: /relay-control/access.sock
+      DSH_GO_RELAY_MASTER_KEY: ${DSH_GO_RELAY_MASTER_KEY:?Generate a new secret with openssl rand -hex 32}
+    volumes:
+      - relay-control:/relay-control
+
+  edge:
+    image: caddy:2.10.2-alpine
+    network_mode: service:server
+    depends_on:
+      server:
+        condition: service_started
+        restart: true
+    environment:
+      PUBLIC_IP: ${DSH_PUBLIC_IP}
+    volumes:
+      - ./Caddyfile.friends:/etc/caddy/Caddyfile:ro
+      - ${DSH_TLS_DIR:?Set directory with fullchain.pem and privkey.pem}:/certs:ro
+    healthcheck:
+      test: ["CMD", "wget", "--no-check-certificate", "-q", "-O", "/dev/null", "https://127.0.0.1:8443/healthz"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+    restart: unless-stopped
+
+  gateway-relay:
+    build:
+      context: "${DSH_GO_RELAY_CONTEXT:-https://github.com/ccch1mneyyy/dsh-go.git#8d197d8a9f0f77bdcaf953cc5c05e514425a1032:services/gateway-relay}"
+    depends_on:
+      server:
+        condition: service_healthy
+    command: ["node", "gateway-multi.mjs"]
+    environment:
+      BASE_PATH: /relay
+      DSH_GO_RELAY_SOCKET: /relay-control/access.sock
+      MAX_STREAMS_PER_ACCOUNT: ${DSH_GO_MAX_STREAMS_PER_ACCOUNT:-32}
+      STUN_URLS: ${DSH_SERVER_STUN_URLS:-}
+      TURN_URLS: ${DSH_GO_TURN_URLS:-}
+      TURN_SECRET: ${DSH_GO_TURN_SECRET:-}
+      TURN_TTL_SEC: ${DSH_SERVER_TURN_TTL_SECONDS:-300}
+    volumes:
+      - relay-control:/relay-control:ro
+      - ./gateway-multi.mjs:/app/gateway-multi.mjs:ro
+    init: true
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
+volumes:
+  relay-control:

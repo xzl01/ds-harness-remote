@@ -37,7 +37,7 @@ export function PasswordDialog(props: PasswordAction & { onClose: () => void; on
             <Input autoComplete="off" placeholder="name@example.com" />
           </Form.Item>
         : <><Paragraph strong className="selfhost-account">{props.account}</Paragraph>
-            <Paragraph type="secondary">保存后，该账号的所有设备和浏览器都需要重新登录。扫码配对的设备需要重新配对。</Paragraph></>}
+            <Paragraph type="secondary">保存后，该账号的所有设备和浏览器都需要重新登录。该账号的个人中继配置将失效，Remote 扫码设备需要重新配对。</Paragraph></>}
       {props.mode === 'self' && <Form.Item name="currentPassword" label="当前密码" rules={[{ required: true, message: '请输入当前密码' }]}>
         <Input.Password autoComplete="current-password" />
       </Form.Item>}
@@ -57,7 +57,7 @@ export function PasswordDialog(props: PasswordAction & { onClose: () => void; on
   </Modal>
 }
 
-export function AdminPage({ onSignedOut }: { onSignedOut: () => void }) {
+export function AdminPage({ owner, onSignedOut }: { owner: boolean; onSignedOut: () => void }) {
   const [members, setMembers] = useState<Member[]>([])
   const [query, setQuery] = useState('')
   const [selected, setSelected] = useState<string>()
@@ -76,7 +76,7 @@ export function AdminPage({ onSignedOut }: { onSignedOut: () => void }) {
       setNotice(message)
       setMembers((await api<{ items: Member[] }>('/admin/accounts')).items)
     } catch (err) {
-      if (err instanceof RequestError && (err.status === 401 || err.status === 403)) onSignedOut()
+      if (err instanceof RequestError && (err.status === 401 || (!mutation && err.status === 403))) onSignedOut()
       else setError(errorMessage(err))
     } finally { setBusy(false) }
   }, [onSignedOut])
@@ -100,15 +100,23 @@ export function AdminPage({ onSignedOut }: { onSignedOut: () => void }) {
       <Table<Member> className="admin-table" rowKey="account" dataSource={filtered} loading={busy} scroll={{ x: 'max-content' }}
         pagination={{ pageSize: 15, hideOnSinglePage: true, showSizeChanger: false }} columns={[
           { title: '账号', dataIndex: 'account', render: name => <Text strong className="admin-name">{name}</Text> },
-          { title: '角色', render: (_, m) => m.isAdmin ? <Tag color="blue">管理员</Tag> : '普通用户' },
+          { title: '角色', render: (_, m) => m.isOwner ? <Tag color="purple">部署者</Tag> : m.isAdmin ? <Tag color="blue">管理员</Tag> : '普通用户' },
           { title: '状态', render: (_, m) => m.disabled ? <Tag>已停用</Tag> : <Tag color="green">正常</Tag> },
           { title: '在线 / 设备总数', render: (_, m) => <><span className="admin-online-label">在线 </span>{online(m)} / {m.devices.length}</> },
           { title: '操作', render: (_, m) => <Space size={4}>
             <Button size="small" type="link" onClick={() => { setNotice(''); setSelected(m.account) }}>查看设备</Button>
+            {owner && !m.isOwner && !m.disabled && <Popconfirm
+              title={(m.isAdmin ? '收回' : '授予') + m.account + ' 的管理员权限？'}
+              description="对方需要重新登录。管理员可管理普通账号及设备，不会获得其他主机的连接权限。"
+              okText="确认" cancelText="取消"
+              onConfirm={() => refresh(() => api('/admin/roles', { email: m.account, admin: !m.isAdmin }, 'PATCH'),
+                m.isAdmin ? '已收回管理员权限' : '已授予管理员权限')}>
+              <Button size="small" type="link" disabled={busy}>{m.isAdmin ? '收回管理权限' : '设为管理员'}</Button>
+            </Popconfirm>}
             {!m.isAdmin && <>
               <Button size="small" type="link" disabled={busy} onClick={() => setDialog({ mode: 'reset', account: m.account })}>重置密码</Button>
               <Popconfirm title={(m.disabled ? '启用 ' : '停用 ') + m.account + '？'}
-                description={m.disabled ? '用户可重新登录，旧凭据仍然失效。' : '服务器将断开控制连接，登录凭据立即失效。'}
+                description={m.disabled ? '用户可重新登录，旧凭据仍然失效。' : '服务器将断开控制连接和个人中继，原凭据失效。'}
                 okText={m.disabled ? '启用' : '停用'} okButtonProps={{ danger: !m.disabled }}
                 onConfirm={() => refresh(() => api('/admin/accounts', { email: m.account, disabled: !m.disabled }, 'PATCH'),
                   m.disabled ? '账号已启用' : '账号已停用')}>
@@ -133,10 +141,10 @@ export function AdminPage({ onSignedOut }: { onSignedOut: () => void }) {
           <Text type="secondary">最近在线 {d.lastSeenAt ? new Date(d.lastSeenAt).toLocaleString('zh-CN') : '暂无记录'}</Text>
           <div><Text type="secondary" code>{d.deviceId}</Text></div>
         </div>
-        <Popconfirm title="撤销设备？" description="该设备的凭据将永久失效，原设备 ID 无法再次登记。" okText="撤销" okButtonProps={{ danger: true }}
+        {!current.isAdmin && <Popconfirm title="撤销设备？" description="该设备的凭据将永久失效，原设备 ID 无法再次登记。" okText="撤销" okButtonProps={{ danger: true }}
           onConfirm={() => refresh(() => api('/admin/devices/' + encodeURIComponent(d.deviceId), undefined, 'DELETE'), '设备已撤销')}>
           <Button danger size="small" disabled={busy}>撤销</Button>
-        </Popconfirm>
+        </Popconfirm>}
       </div>)}
     </Drawer>
   </>

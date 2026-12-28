@@ -6,10 +6,10 @@ This build supports multiple accounts, device administration, WebRTC (LAN / P2P 
 
 ## Account administration
 
-1. Set the sole administrator in `DSH_SERVER_ACCOUNT` and `DSH_SERVER_PASSWORD`. For an upgrade, stop the server and back up the volume and configuration first. Keep the original account.
+1. Set the deployment owner in `DSH_SERVER_ACCOUNT` and `DSH_SERVER_PASSWORD`. For an upgrade, stop the server and back up the volume and configuration first. Keep the original account.
 2. Sign in and open **管理后台** at `/app/admin`. Create users with an email address and an initial password of at least 12 characters. Emails are stored in lowercase. There is no email delivery or public signup. Share initial credentials securely.
 3. Users can change their password on the device page before signing in on their Host and Client. The administrator can search accounts, disable or enable users, reset passwords, inspect device status and permanently revoke devices. Administration does not grant cross-account remote access.
-4. Disabling a user or changing their password invalidates their Web sessions and device tokens and disconnects their control sockets. Sign in again or repeat QR pairing for restricted devices. Ownership and revocations persist. Change the administrator password through the environment only. Restarting with a new password clears all short-lived pairing recovery records and administrator device tokens, preserving other users' device tokens.
+4. Disabling a user or changing their password invalidates their Web sessions and device tokens and disconnects their control sockets. Sign in again or repeat QR pairing for restricted devices. Ownership and revocations persist. Change the deployment owner password through the environment only. Restarting with a new password clears all short-lived pairing recovery records and deployment owner device tokens, preserving other users' device tokens.
 
 **Migration** keeps the existing v1 to v2 upgrade. Adding the first user upgrades the file to v3. Older builds reject v3 and changing `DSH_SERVER_ACCOUNT` stops startup. To roll back, stop the server and restore the previous backup. Restrict access to backups and state files containing salted scrypt verifiers.
 
@@ -54,6 +54,40 @@ DSH_REMOTE_SERVER=https://remote.example.com \
 ```
 
 The command renews credentials for the existing Host identity and preserves its device name and version information. Hosts waiting for credentials with automatic reconnect enabled resume after renewal. Otherwise start or restart Harness. See [the Host plugin integration guide](../../docs/plugin-integration.md#55-已有设备的重新授权不新建登记) for details.
+
+## Shared server on a public IP
+
+Use one public IPv4 address and an existing trusted certificate with that IP in its SAN. Each person connects to their own home computer. Home computers need outbound HTTPS and WebSocket access only. Keep them awake and online.
+
+Use Docker Compose 2.24.4 or newer. Back up `.env` and `server-data` before switching. Run `down` with the previous Compose file set, keeping volumes. Use this overlay independently of the shared-token dual overlay below.
+
+1. Put `fullchain.pem` and its matching `privkey.pem` in a protected directory outside the repository. Mount only that directory. Symlinks outside it may break inside the container.
+2. In `apps/server`, run `umask 077 && cp -n .env.example .env`. Keep the original `DSH_SERVER_ACCOUNT`, set a strong `DSH_SERVER_PASSWORD` and add the following settings using the real public IP.
+
+```dotenv
+DSH_PUBLIC_IP=203.0.113.10
+DSH_HTTPS_PORT=443
+DSH_TLS_DIR=/etc/dsh/tls
+DSH_GO_MAX_STREAMS_PER_ACCOUNT=32
+```
+
+3. Generate a dedicated master key once. Keep it backed up separately from public files. Open only the selected TCP port for this service. Caddy terminates HTTPS directly, overriding the single-service port and public URL.
+
+```bash
+grep -q '^DSH_GO_RELAY_MASTER_KEY=.' .env || printf '\nDSH_GO_RELAY_MASTER_KEY=%s\n' "$(openssl rand -hex 32)" >> .env
+docker compose -f compose.yaml -f compose.friends.yaml up -d --build --wait
+node --env-file=.env check-dual.mjs --friends
+```
+
+The check needs Node.js 22.4+ and access to the public IP. It verifies TLS, Remote and the relay control channel. For an authenticated probe temporarily set `DSH_GO_PERSONAL_ID` (last path segment) and `DSH_GO_PERSONAL_TOKEN`. Keep personal tokens out of deployment files. After your certificate tool renews both files, run `docker compose -f compose.yaml -f compose.friends.yaml restart edge` and repeat the check. Expect brief downtime. For upgrades repeat the full start command, adding `--force-recreate` for mounted script or Caddy configuration changes. The upstream pin and local build option below also apply here.
+
+- The deployment owner creates separate accounts at `/app/admin`. After users change their initial passwords the owner can grant administration with **设为管理员**. Role changes invalidate Web sessions. Only the owner grants or withdraws roles. Administrators can manage ordinary users and devices. They cannot reset, disable or revoke one another’s accounts or devices through the dashboard.
+- **Remote plugin** users sign in on their home Host and DSH Go phone with the same personal account at the root URL, e.g. `https://203.0.113.10`. Include the port when using a nonstandard port.
+- **Desktop Gateway** users create personal credentials under **我的设备 → DSH Go 个人中继**. Configure the full `https://203.0.113.10/relay/<id>` address and token under Devices on the desktop. Scan a fresh pairing code with the phone and enter the same token when prompted. Shared `/relay` credentials are disabled here. Never distribute the master key.
+- Test on mobile data with Wi-Fi off. Each account has separate host registrations, tickets and a concurrent stream cap (default 32, range 1–1024). The cap applies to Gateway streams only. It does not limit bandwidth.
+- Revoking a role preserves personal relay access. Disabling an account or changing its password revokes its route. Reissue the configuration after reactivation. Rotation or revocation disconnects that account’s relay streams. Loss of the private control channel closes all streams, with a 12-second heartbeat timeout. LAN and P2P paths can remain active. Remove lost devices on the home computer and revoke their Remote credentials too.
+
+**Trust boundary** People with root or Docker control can inspect deployment secrets and replace services or account data. Use distinct passwords and keep home keys and pairing confirmations on the home computer. Use separately administered instances if operators cannot trust one another.
 
 ## DSH Go dual deployment
 

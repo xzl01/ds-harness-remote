@@ -63,6 +63,7 @@ const userSchema = z.object({
   salt: z.string().min(1),
   verifier: z.string().regex(/^[0-9a-f]{64}$/),
   disabled: z.boolean(),
+  admin: z.boolean().optional(),
   invalidatedAt: z.number().int().nonnegative(),
 })
 type User = z.infer<typeof userSchema>
@@ -73,7 +74,11 @@ function passwordVerifier(password: string, salt: string): Promise<string> {
   })
 }
 
+const relayRoute = z.object({ account: z.string(), id: z.string().uuid() })
+type RelayRoute = z.infer<typeof relayRoute>
+
 const stateSchema = z.object({
+  relays: z.array(relayRoute).optional(),
   // V1 readers discard unknown fields on startup, including every access restriction.
   version: z.union([z.literal(1), z.literal(2), z.literal(3)]),
   users: z.array(userSchema).optional(),
@@ -93,6 +98,7 @@ const REFRESH_WINDOW = 30 * DAY
 // Legacy rotations kept the exact deadline from the initial grant.
 const grantStart = (record: SavedToken) => record.startedAt ?? record.expires - REFRESH_WINDOW
 type SaveSnapshot = {
+  relays?: RelayRoute[]
   users?: User[]
   pairings?: Record<string, string>
   devices?: Record<string, SavedDevice>
@@ -144,6 +150,7 @@ export class Store {
   private writeQueue: Promise<void> = Promise.resolve()
   private touchTimer: ReturnType<typeof setTimeout> | undefined
   private touchDirty = false
+  onRelayChange: () => void = () => {}
   onAccountInvalidated: (account: string) => void = () => {}
   onInvalidate: (id: string) => void = () => {}
   onRevokePair: (hostId: string, clientId: string) => void = () => {}
@@ -182,6 +189,12 @@ export class Store {
         return device && this.ownerOf(device) !== account && this.belongsToConfiguredAccount(device)
       }))
       delete this.state.pairings
+      this.state.relays = this.state.relays?.filter(r => r.account !== this.state.account)
+    }
+    const routes = this.state.relays ?? []
+    if (new Set(routes.map(r => r.id)).size !== routes.length ||
+      new Set(routes.map(r => r.account)).size !== routes.length || routes.some(r => !this.active(r.account))) {
+      throw new Error('Invalid Gateway relay ownership.')
     }
     if (!pairingEnabled) delete this.state.pairings
     if (this.state.version === 1) this.state.version = 2
@@ -205,10 +218,42 @@ export class Store {
       || (user ? user.disabled : email !== this.account)) throw new ApiError('AUTH_INVALID', 401)
     return account
   }
+  relayRoutes(): readonly Readonly<RelayRoute>[] {
+    return this.state.relays ?? []
+  }
+  async configureRelay(account: string, enable: boolean, authorize: () => void) {
+    return this.enqueue(async () => {
+      authorize()
+      if (!this.active(account)) throw new ApiError('ACCOUNT_AUTH_REQUIRED', 401)
+      const relays = this.relayRoutes().filter(r => r.account !== account)
+      if (enable) relays.push({ account, id: randomUUID() })
+      await this.save({ relays })
+      this.state.relays = relays
+      this.onRelayChange()
+    })
+  }
+  isAdmin(account: string) {
+    return account === this.account || (this.active(account) && this.user(account)?.admin === true)
+  }
+  async setAdmin(account: string, admin: boolean, authorize: () => void) {
+    await this.enqueue(async () => {
+      authorize()
+      if (account === this.account.toLowerCase()) throw new ApiError('ADMIN_PROTECTED', 403)
+      const current = this.user(account)
+      if (!current) throw new ApiError('ACCOUNT_NOT_FOUND', 404)
+      if (current.disabled) throw new ApiError('ACCOUNT_DISABLED', 409)
+      if (Boolean(current.admin) === admin) return
+      const users = this.state.users!.map(u => u === current ? { ...u, admin } : u)
+      await this.save({ users })
+      this.state.users = users
+      // No pre-existing browser session should acquire the new privilege.
+      this.onAccountInvalidated(account)
+    })
+  }
   adminAccounts() {
     const accounts = [{ account: this.account, disabled: false }, ...(this.state.users ?? [])]
     return accounts.map(({ account, disabled }) => ({
-      account, disabled, isAdmin: account === this.account,
+      account, disabled, isAdmin: this.isAdmin(account), ...(account === this.account ? { isOwner: true } : {}),
       devices: Object.values(this.state.devices).filter(d => !d.revoked
         && this.accountKindOf(d) === 'standard' && this.ownerOf(d) === account)
         .map(({ descriptor: { deviceId, name, role, platform }, lastSeenAt }) =>
@@ -243,8 +288,10 @@ export class Store {
       const ids = new Set(Object.values(this.state.devices)
         .filter(d => !d.revoked && this.ownerOf(d) === account).map(d => d.descriptor.deviceId))
       const tokens = Object.fromEntries(Object.entries(this.state.tokens).filter(([, token]) => !ids.has(token.deviceId)))
-      await this.save({ users, tokens })
-      Object.assign(this.state, { users, tokens })
+      const relays = this.relayRoutes().filter(r => r.account !== account)
+      await this.save({ users, tokens, relays })
+      Object.assign(this.state, { users, tokens, relays })
+      this.onRelayChange()
       this.onAccountInvalidated(account)
       for (const id of ids) this.onInvalidate(id)
     })
@@ -294,6 +341,7 @@ export class Store {
         ...(pairings && Object.keys(pairings).length > 0 ? { pairings } : {}),
         version: snapshot?.users ? 3 : this.state.version,
         users: snapshot?.users ?? this.state.users,
+        relays: snapshot?.relays ?? this.state.relays,
         account: this.state.account,
         salt: this.state.salt,
         verifier: this.state.verifier,
@@ -810,11 +858,12 @@ export class Store {
       this.onInvalidate(deviceId)
     })
   }
-  async revoke(id: string, options?: { authorize?: () => void; includeDisabled?: boolean }): Promise<void> {
+  async revoke(id: string, options?: { authorize?: () => void; authorizeTarget?: (account: string) => void; includeDisabled?: boolean }): Promise<void> {
     await this.enqueue(async () => {
       options?.authorize?.()
       const device = options?.includeDisabled ? this.getRaw(id) : this.get(id)
       if (!device || device.revoked || this.accountKindOf(device) !== 'standard') throw new ApiError('DEVICE_NOT_FOUND', 404)
+      options?.authorizeTarget?.(this.ownerOf(device))
       const candidateDevices: Record<string, SavedDevice> = { ...this.state.devices, [id]: { ...device, revoked: true } }
       const candidateTokens: Record<string, SavedToken> = {}
       for (const key in this.state.tokens) {

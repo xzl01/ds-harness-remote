@@ -22,6 +22,9 @@ const maxFramesPerSec = parseMaxFramesPerSec(process.env.DSH_SERVER_MAX_FRAMES_P
 const logLevel = parseLogLevel(process.env.DSH_SERVER_LOG_LEVEL)
 
 const app = createRemoteServer({
+  relay: process.env.DSH_GO_RELAY_SOCKET ? {
+    socket: process.env.DSH_GO_RELAY_SOCKET, key: process.env.DSH_GO_RELAY_MASTER_KEY ?? '',
+  } : undefined,
   refreshPolicy: parseRefreshPolicy(process.env),
   account: process.env.DSH_SERVER_ACCOUNT ?? '',
   password: process.env.DSH_SERVER_PASSWORD ?? '',
@@ -43,7 +46,7 @@ const app = createRemoteServer({
   attentionWebhookUrl: process.env.DSH_SERVER_ATTENTION_WEBHOOK_URL,
 })
 app.server.listen(port, process.env.DSH_SERVER_HOST ?? '127.0.0.1', () => console.info(`Remote Server listening on port ${port}`))
-app.server.on('error', () => { console.error('Remote Server could not listen. Check address and port.'); process.exitCode = 1; app.gateway.close() })
+app.server.on('error', () => { console.error('Remote Server could not listen. Check address and port.'); process.exitCode = 1; void app.close().catch(() => {}) })
 let stopping = false
 for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => {
   if (stopping) return
