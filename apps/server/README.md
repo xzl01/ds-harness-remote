@@ -81,6 +81,17 @@ node --env-file=.env check-dual.mjs --friends
 
 The check needs Node.js 22.4+ and access to the public IP. It verifies TLS, Remote and the relay control channel. For an authenticated probe temporarily set `DSH_GO_PERSONAL_ID` (last path segment) and `DSH_GO_PERSONAL_TOKEN`. Keep personal tokens out of deployment files. After your certificate tool renews both files, run `docker compose -f compose.yaml -f compose.friends.yaml restart edge` and repeat the check. Expect brief downtime. For upgrades repeat the full start command, adding `--force-recreate` for mounted script or Caddy configuration changes. The upstream pin and local build option below also apply here.
 
+**Prebuilt images.** Download the deployment artifact from [Self-hosted Docker images](https://github.com/xzl01/ds-harness-remote/actions/workflows/selfhost-images.yml), or use this checkout’s `apps/server` directory. Prepare the IP certificate, account and master key above. Use the same Compose project name for upgrades. Sign in to private GHCR packages with a token granting `read:packages`. Replace the source build with these commands.
+
+```bash
+docker login ghcr.io -u YOUR_GITHUB_USER
+docker compose -f compose.yaml -f compose.friends.yaml -f compose.images.yaml pull
+docker compose -f compose.yaml -f compose.friends.yaml -f compose.images.yaml up -d --no-build --wait
+node --env-file=.env check-dual.mjs --friends
+```
+
+Keep all three files for future commands, including `restart edge`. The artifact pins both images in `.env.example` with `DSH_IMAGE_TAG=sha-<full commit>`. The default is `latest`, updated after checking Linux AMD64 and ARM64 manifests and testing HTTPS on AMD64.
+
 - The deployment owner creates separate accounts at `/app/admin`. After users change their initial passwords the owner can grant administration with **设为管理员**. Role changes invalidate Web sessions. Only the owner grants or withdraws roles. Administrators can manage ordinary users and devices. They cannot reset, disable or revoke one another’s accounts or devices through the dashboard.
 - **Remote plugin** users sign in on their home Host and DSH Go phone with the same personal account at the root URL, e.g. `https://203.0.113.10`. Include the port when using a nonstandard port.
 - **Desktop Gateway** users create personal credentials under **我的设备 → DSH Go 个人中继**. Configure the full `https://203.0.113.10/relay/<id>` address and token under Devices on the desktop. Scan a fresh pairing code with the phone and enter the same token when prompted. Shared `/relay` credentials are disabled here. Never distribute the master key.

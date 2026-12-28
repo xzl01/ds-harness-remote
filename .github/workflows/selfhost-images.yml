@@ -1,0 +1,131 @@
+name: Self-hosted Docker images
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/selfhost-images.yml
+      - apps/server/**
+      - packages/protocol/**
+      - patches/**
+      - package.json
+      - pnpm-lock.yaml
+      - pnpm-workspace.yaml
+      - tsconfig.base.json
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: selfhost-images
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'xzl01/ds-harness-remote' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      REGISTRY: ghcr.io/xzl01/ds-harness-remote
+      DSH_IMAGE_TAG: sha-${{ github.sha }}
+      GATEWAY_DIR: .deps/dsh-go/services/gateway-relay
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Prepare pinned DSH Go relay with the matching personal relay adapter
+        run: |
+          # Reuse the exact source pin from the source deployment.
+          pin=$(sed -n 's|.*dsh-go.git#\([0-9a-f]\{40\}\):services/gateway-relay.*|\1|p' apps/server/compose.friends.yaml)
+          [[ "$pin" =~ ^[0-9a-f]{40}$ ]]
+          git init -q .deps/dsh-go
+          git -C .deps/dsh-go fetch --no-tags --depth=1 https://github.com/ccch1mneyyy/dsh-go.git "$pin"
+          git -C .deps/dsh-go checkout -q FETCH_HEAD -- services/gateway-relay LICENSE
+          cp .deps/dsh-go/LICENSE apps/server/gateway-multi.mjs "$GATEWAY_DIR/"
+          printf '\nCOPY LICENSE gateway-multi.mjs ./\n' >> "$GATEWAY_DIR/Dockerfile"
+          echo "DSH_GO_REVISION=$pin" >> "$GITHUB_ENV"
+
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build Gateway Relay
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ env.GATEWAY_DIR }}
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ env.REGISTRY }}/gateway-relay:${{ env.DSH_IMAGE_TAG }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.licenses=AGPL-3.0
+            org.opencontainers.image.url=https://github.com/ccch1mneyyy/dsh-go/tree/${{ env.DSH_GO_REVISION }}/services/gateway-relay
+          cache-from: type=gha,scope=selfhost-gateway
+          cache-to: type=gha,mode=max,scope=selfhost-gateway
+      - name: Build Remote Server
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: apps/server/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ env.REGISTRY }}/server:${{ env.DSH_IMAGE_TAG }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha,scope=selfhost-server
+          cache-to: type=gha,mode=max,scope=selfhost-server
+
+      - name: Verify manifests and run HTTPS deployment checks
+        working-directory: apps/server
+        run: |
+          for name in server gateway-relay; do
+            docker buildx imagetools inspect "$REGISTRY/$name:$DSH_IMAGE_TAG" --raw |
+              jq -e '[.manifests[].platform | select(.os == "linux") | .architecture] | unique == ["amd64","arm64"]'
+          done
+          umask 077
+          export DSH_TLS_DIR="$RUNNER_TEMP/relay-tls" DSH_PUBLIC_IP=127.0.0.1 DSH_HTTPS_PORT=18443
+          export DSH_SERVER_ACCOUNT=ci@example.test
+          DSH_SERVER_PASSWORD=$(openssl rand -hex 32)
+          DSH_GO_RELAY_MASTER_KEY=$(openssl rand -hex 32)
+          export DSH_SERVER_PASSWORD DSH_GO_RELAY_MASTER_KEY
+          mkdir -p "$DSH_TLS_DIR"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=127.0.0.1 \
+            -addext 'subjectAltName=IP:127.0.0.1' -keyout "$DSH_TLS_DIR/privkey.pem" \
+            -out "$DSH_TLS_DIR/fullchain.pem" 2>/dev/null
+          compose=(docker compose -p dsh-ci -f compose.yaml -f compose.friends.yaml -f compose.images.yaml)
+          "${compose[@]}" config --format json | jq -e 'all(.services[]; .build == null)'
+          trap '"${compose[@]}" down -v' EXIT
+          "${compose[@]}" up -d --no-build --wait --wait-timeout 120
+          NODE_EXTRA_CA_CERTS="$DSH_TLS_DIR/fullchain.pem" node check-dual.mjs --friends
+
+      - name: Promote verified images
+        run: |
+          for name in server gateway-relay; do
+            ref="$REGISTRY/$name"
+            docker buildx imagetools create -t "$ref:latest" "$ref:$DSH_IMAGE_TAG"
+            echo "- \`$ref:$DSH_IMAGE_TAG\`" >> "$GITHUB_STEP_SUMMARY"
+          done
+
+      - name: Assemble deployment files
+        working-directory: apps/server
+        run: |
+          mkdir -p deploy
+          cp compose.yaml compose.friends.yaml compose.images.yaml Caddyfile.friends \
+            .env.example check-dual.mjs README.zh.md README.md deploy/
+          echo "DSH_IMAGE_TAG=$DSH_IMAGE_TAG" >> deploy/.env.example
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dsh-go-friends-${{ github.sha }}
+          path: apps/server/deploy/
+          include-hidden-files: true
+          if-no-files-found: error

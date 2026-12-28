@@ -90,6 +90,20 @@ node --env-file=.env check-dual.mjs --friends
 
 **证书续期**由原有证书工具负责。更新挂载目录内的两份文件后执行 `docker compose -f compose.yaml -f compose.friends.yaml restart edge`，再运行自检。重启入口会短暂中断连接。升级源码使用上面两个文件的启动命令，修改挂载的中继脚本或 Caddy 配置后另加 `--force-recreate`。中继使用与下文相同的固定上游版本和本地源码选项。
 
+### 使用 GitHub Actions 镜像
+
+在 [Self-hosted Docker images](https://github.com/xzl01/ds-harness-remote/actions/workflows/selfhost-images.yml) 下载成功构建的 `dsh-go-friends-…` 部署包并解压，也可直接使用本仓库的 `apps/server` 目录。按照上面步骤准备证书、账号和主密钥。在所选目录用下面命令替换源码构建命令。升级时沿用原目录或原 Compose 项目名，以便使用原数据卷。
+
+```bash
+# 私有 GHCR 镜像需要在提示时输入有 read:packages 权限的令牌
+docker login ghcr.io -u YOUR_GITHUB_USER
+docker compose -f compose.yaml -f compose.friends.yaml -f compose.images.yaml pull
+docker compose -f compose.yaml -f compose.friends.yaml -f compose.images.yaml up -d --no-build --wait
+node --env-file=.env check-dual.mjs --friends
+```
+
+部署包的 `.env.example` 已固定对应的 `DSH_IMAGE_TAG=sha-<完整提交号>`。未配置时使用 `latest`。更新时两个镜像应使用相同版本。以后操作服务时保留全部三个 `-f` 参数，包括证书更新后的 `restart edge`。构建支持 Linux AMD64 和 ARM64。工作流在 main 相关源码变动或手动触发时运行，校验两种架构的清单并在 AMD64 上运行 HTTPS 检查后才更新 `latest`。
+
 ### 分配权限和连接主机
 
 1. 部署者在 `/app/admin` 给每位朋友创建单独的账号。本人修改初始密码后，部署者点“设为管理员”。朋友重新登录，即可共同管理普通账号和设备。仅部署者能授予或收回管理员权限。管理员不能在后台互相改密码、停用或撤销设备。

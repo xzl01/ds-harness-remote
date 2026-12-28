@@ -1,0 +1,11 @@
+# Apply last, after compose.yaml and compose.friends.yaml (Compose >= 2.24.4).
+services:
+  server:
+    build: !reset null
+    image: ghcr.io/xzl01/ds-harness-remote/server:${DSH_IMAGE_TAG:-latest}
+  gateway-relay:
+    build: !reset null
+    image: ghcr.io/xzl01/ds-harness-remote/gateway-relay:${DSH_IMAGE_TAG:-latest}
+    # The matching adapter is inside this image.
+    volumes: !override
+      - relay-control:/relay-control:ro
