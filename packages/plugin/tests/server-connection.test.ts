@@ -481,7 +481,7 @@ describe('HostServerConnection', () => {
     }))
     const log = logger()
     const server = new HostServerConnection(
-      config(),
+      { ...config(), forceRelay: true, approvedClientKeys: [peer.publicKey] },
       identity,
       { trustedPeer: vi.fn(() => undefined), trustPeer } as unknown as IdentityStore,
       api,
@@ -684,7 +684,7 @@ describe('HostServerConnection', () => {
       })),
     } as unknown as HostServerApi
     const server = new HostServerConnection(
-      { ...config(), forceRelay: true },
+      { ...config(), forceRelay: true, approvedClientKeys: [peer.publicKey] },
       identity,
       { trustedPeer: vi.fn(() => undefined), trustPeer: vi.fn(async (input: Omit<TrustedPeer, 'fingerprint' | 'trustedAt'>) => ({ ...input, fingerprint: 'CLIENT', trustedAt: 1 })) } as unknown as IdentityStore,
       api,
@@ -2155,7 +2155,7 @@ describe('pinned peer identity rotation', () => {
     membershipId: 'membership-1',
   }
 
-  async function rotationHarness(opts: { rotate: boolean; descriptorMembershipId?: string }) {
+  async function rotationHarness(opts: { rotate: boolean; descriptorMembershipId?: string; unknown?: boolean; approved?: boolean }) {
     const peer = { ...stalePin, publicKey: NEW_KEY }
     const socket = new FakeWebSocket()
     const api = {
@@ -2184,11 +2184,11 @@ describe('pinned peer identity rotation', () => {
     } as unknown as ConnectionController
     const identity = { schemaVersion: 1, deviceId: 'host-1', name: 'Host', fingerprint: 'HOST',
       ...generateKeyPair(new Uint8Array(32).fill(51)) } as unknown as HostIdentity
-    const resolvedConfig = { ...config(), rotatePinnedPeerKey: opts.rotate } as ResolvedConfig
+    const resolvedConfig = { ...config(), approvedClientKeys: opts.approved ? [NEW_KEY] : [], rotatePinnedPeerKey: opts.rotate } as ResolvedConfig
     const server = new HostServerConnection(
       resolvedConfig,
       identity,
-      { trustedPeer: vi.fn(() => stalePin), trustPeer } as unknown as IdentityStore,
+      { trustedPeer: vi.fn(() => opts.unknown ? undefined : stalePin), trustPeer } as unknown as IdentityStore,
       api,
       connections,
       logger(),
@@ -2243,8 +2243,16 @@ describe('pinned peer identity rotation', () => {
     })))
   })
 
-  it('rotates the stale pin for the same membership when opted in', async () => {
-    const { trustPeer, types } = await rotationHarness({ rotate: true })
+  it('rejects an unknown key or server-only rotation without local approval', async () => {
+    for (const unknown of [true, false]) {
+      const { trustPeer, types } = await rotationHarness({ rotate: true, unknown })
+      expect(types).toContain('connect.rejected')
+      expect(trustPeer).not.toHaveBeenCalled()
+    }
+  })
+
+  it('rotates the locally approved pin for the same membership when opted in', async () => {
+    const { trustPeer, types } = await rotationHarness({ rotate: true, approved: true })
     expect(types).not.toContain('connect.rejected')
     expect(types).toContain('connect.accepted')
     expect(trustPeer).toHaveBeenCalledWith(expect.objectContaining({

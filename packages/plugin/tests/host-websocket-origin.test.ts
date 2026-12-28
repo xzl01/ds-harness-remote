@@ -375,6 +375,7 @@ function hostConnection(
     {
       modelShare: { enabled: true },
       terminal: { enabled: false },
+      approvedClientKeys: [generateKeyPair(new Uint8Array(32).fill(71)).publicKey],
       httpServerAllowlist: [],
       remoteRpcAllowlist: [],
       sidebar: { entry: 'standard' },

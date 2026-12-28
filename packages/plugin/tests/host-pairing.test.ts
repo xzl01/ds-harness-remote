@@ -39,6 +39,19 @@ async function setup(compactQr = false) {
     });
     return { directory, identity, host, session, adopt, fetcher, credentials, submissions, create: () => new HostPairing('http://127.0.0.1:8081', directory, identity, host, adopt, fetcher), lose: () => { lose = true; }, fail: () => { state = 'failed'; } };
 }
+it('does not trust a server-reported completion without a local phone confirmation', async () => {
+    const f = await setup();
+    const pairing = new HostPairing('http://127.0.0.1:8081', f.directory, f.identity, f.host, f.adopt, async (url, init) => {
+        const response = await f.fetcher(url, init);
+        if (!String(url).endsWith('/host/status')) return response;
+        return Response.json({ ...await response.json(), state: 'completed', credentials: f.credentials,
+            attemptConsumed: true, submissionId: crypto.randomUUID() });
+    });
+    await pairing.start();
+    await expect(pairing.status()).rejects.toMatchObject({ code: 'PAIRING_DEVICE_CONFLICT' });
+    expect(f.adopt).not.toHaveBeenCalled();
+    pairing.close();
+});
 it('matches independent C#/Python X25519/HKDF/HMAC fixtures', () => { for (const v of vectors.vectors)
     expect(pairingProof(vectors.devicePrivateKey, vectors.serverPublicKey, vectors.sessionId, v.path, v.body, v.side as 'host' | 'mobile')).toBe(v.proof); });
 it('reuses a pairing claimed by the phone when two login panels start concurrently', async () => {

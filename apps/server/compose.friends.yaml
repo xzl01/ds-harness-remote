@@ -14,7 +14,9 @@ services:
       - relay-control:/relay-control
 
   edge:
-    image: caddy:2.10.2-alpine
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    security_opt:
+      - no-new-privileges:true
     network_mode: service:server
     depends_on:
       server:
@@ -35,7 +37,10 @@ services:
 
   gateway-relay:
     build:
-      context: "${DSH_GO_RELAY_CONTEXT:-https://github.com/ccch1mneyyy/dsh-go.git#8d197d8a9f0f77bdcaf953cc5c05e514425a1032:services/gateway-relay}"
+      context: .
+      dockerfile: Dockerfile.gateway
+      additional_contexts:
+        upstream: "${DSH_GO_RELAY_CONTEXT:-https://github.com/ccch1mneyyy/dsh-go.git#8d197d8a9f0f77bdcaf953cc5c05e514425a1032:services/gateway-relay}"
     depends_on:
       server:
         condition: service_healthy
@@ -50,7 +55,6 @@ services:
       TURN_TTL_SEC: ${DSH_SERVER_TURN_TTL_SECONDS:-300}
     volumes:
       - relay-control:/relay-control:ro
-      - ./gateway-multi.mjs:/app/gateway-multi.mjs:ro
     init: true
     read_only: true
     security_opt:

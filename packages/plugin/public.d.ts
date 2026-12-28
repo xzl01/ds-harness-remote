@@ -4,6 +4,7 @@ export interface Config {
   enabled?: boolean
   role?: 'host' | 'client' | 'both'
   serverUrl?: string
+  approvedClientKeys?: string[]
   deviceName?: string
   terminal?: { enabled?: boolean }
   hive?: { enabled?: boolean }

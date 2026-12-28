@@ -96,7 +96,7 @@ describe.each(['settings', 'workspace'] as const)('%s provider fallback', entran
     vi.unstubAllGlobals()
   })
 
-  async function openLogin(providers: ReturnType<typeof vi.fn>) {
+  async function openLogin(providers: () => unknown) {
     const { React, resetRender, unmount } = createTestHarness()
     cleanups.push(unmount)
     vi.stubGlobal('window', {
@@ -148,6 +148,8 @@ describe.each(['settings', 'workspace'] as const)('%s provider fallback', entran
       ? node.props?.['aria-controls'] === 'dsh-remote-inline-signin'
       : node.props?.className === 'dshRemoteModeButton').props.onClick()
     render()
+    await settle()
+    // The workspace now loads its saved origin before starting discovery.
     await settle()
     tree = await settle()
     return {

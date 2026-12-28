@@ -37,7 +37,6 @@ import type {
   SidebarEntryPreference,
 } from './types.js'
 
-const hostedServerUrl = 'https://dsh.r2049.cn'
 
 type DirectoryRequest = { kind: 'preview'; path: string } | { kind: 'browse' }
 
@@ -214,10 +213,10 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
     const [needsAuthorization, setNeedsAuthorization] = React.useState<boolean | undefined>(undefined)
     const [email, setEmail] = React.useState('')
     const [password, setPassword] = React.useState('')
-    const [loginServerUrl, setLoginServerUrl] = React.useState(hostedServerUrl)
+    const [loginServerUrl, setLoginServerUrl] = React.useState('')
     const [editingServer, setEditingServer] = React.useState(false)
     const [savingServer, setSavingServer] = React.useState(false)
-    const serverDirty = loginServerUrl.trim() !== (status?.serverUrl ?? '')
+    const serverDirty = !status?.serverUrl || loginServerUrl.trim() !== status.serverUrl
     const [loginMethod, setLoginMethod] = React.useState<LoginMethod | 'device_pairing'>('password')
     const loginMethodManuallySelected = React.useRef(false)
     const [oauthProviders, setOAuthProviders] = React.useState<OAuthProviderInfo[]>([])
@@ -1773,7 +1772,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
               ),
               React.createElement('div', { className: 'dshRemoteServiceAddress' },
                 React.createElement('span', null, t('currentServiceAddress')),
-                editingServer
+                editingServer || !status?.serverUrl
                   ? React.createElement('form', {
                     className: 'dshRemoteLoginServer',
                     onSubmit: (event: Event) => { event.preventDefault(); void saveLoginServer() },
@@ -1794,14 +1793,10 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
                       React.createElement('button', {
                         type: 'button', disabled: busy || savingServer,
                         onClick: () => {
-                          setLoginServerUrl(status?.serverUrl ?? hostedServerUrl)
+                          setLoginServerUrl(status?.serverUrl ?? '')
                           setEditingServer(false)
                         },
-                      }, t('cancelServiceAddressEdit')),
-                      React.createElement('button', {
-                        type: 'button', disabled: busy || savingServer,
-                        onClick: () => { resetLoginFlow(); setLoginServerUrl(hostedServerUrl); void saveLoginServer(hostedServerUrl) },
-                      }, t('restoreDefaultServiceAddress'))))
+                      }, t('cancelServiceAddressEdit'))))
                   : React.createElement(React.Fragment, null,
                     React.createElement('a', {
                       href: status?.serverUrl ?? loginServerUrl, title: status?.serverUrl ?? loginServerUrl, target: '_blank', rel: 'noreferrer',
@@ -1881,17 +1876,6 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
                   React.createElement('footer', { className: 'dshRemoteAccountFooter' },
                     React.createElement('div', { className: 'dshRemoteAccountProfile' },
                       React.createElement('span', null, status?.target?.name ?? status?.deviceName ?? (status?.host?.account === undefined ? t('account') : displayRemoteAccount(status.host.account))),
-                      status?.serverUrl === hostedServerUrl && !status.host?.pairingHostOnly
-                        ? React.createElement('span', { className: 'dshRemoteAccountPlanHint' },
-                          React.createElement('span', { className: 'dshRemoteAccountPlanCopy' }, t('membershipPlansIntro')),
-                          React.createElement('a', {
-                            className: 'dshRemoteAccountPlan',
-                            href: `${hostedServerUrl}/pricing`,
-                            target: '_blank',
-                            rel: 'noreferrer',
-                          }, t('membershipPlans')),
-                          React.createElement('span', { className: 'dshRemoteAccountPlanCopy' }, t('membershipPlansOutro')))
-                        : null,
                       React.createElement('span', { className: 'dshRemoteFooterStatus' },
                         React.createElement(ServerNotice, {
                           offline: discoveryUnavailable || (status?.host?.online === false && status.host.reconnecting),

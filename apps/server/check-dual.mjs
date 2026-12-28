@@ -10,8 +10,8 @@ if (friends && (!Number.isInteger(port) || port < 1 || port > 65535)) throw new 
 const origin = new URL(friends
   ? `https://${process.env.DSH_PUBLIC_IP}:${port}`
   : process.env.DSH_SERVER_PUBLIC_URL || 'http://localhost:8080')
-const token = friends ? process.env.DSH_GO_PERSONAL_TOKEN : process.env.DSH_GO_RELAY_TOKEN
-const id = friends ? process.env.DSH_GO_PERSONAL_ID : undefined
+let token = friends ? process.env.DSH_GO_PERSONAL_TOKEN : process.env.DSH_GO_RELAY_TOKEN
+let id = friends ? process.env.DSH_GO_PERSONAL_ID : undefined
 if (!friends && !token?.trim()) throw new Error('Set DSH_GO_RELAY_TOKEN')
 if (friends && (id || token) && (!/^[a-f0-9-]{36}$/.test(id ?? '') || !token?.trim())) {
   throw new Error('For an authenticated check, set both DSH_GO_PERSONAL_ID and DSH_GO_PERSONAL_TOKEN')
@@ -62,6 +62,33 @@ console.log('Remote HTTP, discovery and WebSocket OK')
 const health = await get('/relay/healthz')
 if (!health.ok || health.protocol !== 'dsh-go-relay/1') throw new Error('Unexpected Gateway Relay protocol')
 if (friends !== (health.mode === 'personal')) throw new Error('Unexpected relay mode. Check --friends and the Compose overlay.')
+// Only the disposable Actions stack may issue credentials during a smoke test.
+const ci = process.argv.includes('--ci')
+let session
+async function post(path, input) {
+  const response = await fetch(new URL(path, origin), {
+    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10000),
+    headers: { Origin: origin.origin, 'Content-Type': 'application/json',
+      ...(session ? { Authorization: 'Bearer ' + session } : {}) },
+    body: JSON.stringify(input),
+  })
+  if (!response.ok) throw new Error(`${path} returned HTTP ${response.status}`)
+  return response.json()
+}
+if (ci) {
+  if (!friends || origin.hostname !== '127.0.0.1' || process.env.GITHUB_ACTIONS !== 'true'
+      || process.env.DSH_SERVER_ACCOUNT !== 'ci@example.test') throw new Error('Expected disposable CI stack')
+  const password = process.env.DSH_SERVER_PASSWORD
+  session = (await post('/api/v1/auth/login', { email: process.env.DSH_SERVER_ACCOUNT, password })).token
+  const issued = await post('/api/v1/account/relay', { action: 'issue', currentPassword: password })
+  const shown = await post('/api/v1/account/relay', { action: 'show', currentPassword: password })
+  if (issued.token !== shown.token || issued.url !== shown.url || !issued.url.startsWith(origin.origin + '/relay/')) {
+    throw new Error('Personal relay configuration mismatch')
+  }
+  id = issued.url.split('/').at(-1)
+  token = issued.token
+  if (!/^[a-f0-9-]{36}$/.test(id) || !token) throw new Error('Missing CI relay credentials')
+}
 if (friends && !id) {
   console.log('Personal Gateway Relay control channel OK. No individual credentials supplied, skipping personal dial.')
   process.exit(0)

@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Alert, Button, Card, Input, Modal, Popconfirm, Space, Typography } from 'antd'
-import { api } from './api'
+import { confirmAction } from './confirmAction'
 
 type Credentials = { url: string; token: string }
 
@@ -14,8 +14,8 @@ export function PersonalRelay({ enabled, refresh }: { enabled: boolean; refresh:
     setError('')
     setCredentials(undefined)
     try {
-      if (action === 'revoke') await api('/account/relay', undefined, 'DELETE')
-      else setCredentials(await api<Credentials>('/account/relay', { action }))
+      if (action === 'revoke') await confirmAction('/account/relay', undefined, 'DELETE')
+      else setCredentials(await confirmAction<Credentials>('/account/relay', { action }))
       if (action !== 'show') await refresh()
     } catch (err) {
       setError(err instanceof Error ? err.message : '操作失败，请刷新后重试。')

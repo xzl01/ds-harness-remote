@@ -7,7 +7,9 @@ services:
       DSH_SERVER_TRUSTED_PROXY_IPS: 127.0.0.1
 
   edge:
-    image: caddy:2.10.2-alpine
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    security_opt:
+      - no-new-privileges:true
     # Share loopback so only Caddy can reach the trusted Remote listener.
     network_mode: service:server
     depends_on:
@@ -29,7 +31,10 @@ services:
   gateway-relay:
     # Upstream DSH Go service (AGPL-3.0), built separately from Remote.
     build:
-      context: "${DSH_GO_RELAY_CONTEXT:-https://github.com/ccch1mneyyy/dsh-go.git#8d197d8a9f0f77bdcaf953cc5c05e514425a1032:services/gateway-relay}"
+      context: .
+      dockerfile: Dockerfile.gateway
+      additional_contexts:
+        upstream: "${DSH_GO_RELAY_CONTEXT:-https://github.com/ccch1mneyyy/dsh-go.git#8d197d8a9f0f77bdcaf953cc5c05e514425a1032:services/gateway-relay}"
     environment:
       BASE_PATH: /relay
       RELAY_TOKEN: ${DSH_GO_RELAY_TOKEN:?Set a separate DSH_GO_RELAY_TOKEN in .env}

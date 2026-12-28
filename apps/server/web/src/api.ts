@@ -1,6 +1,6 @@
 export interface Account { account: string; isAdmin: boolean; isOwner?: boolean }
 export interface Device {
-  deviceId: string; name: string; role: 'host' | 'client'; platform: string;
+  deviceId: string; identityKey: string; name: string; role: 'host' | 'client'; platform: string;
   clientVersion: string; harnessVersion?: string; online: boolean; lastSeenAt?: number;
 }
 export interface DeviceList { personalRelay?: boolean; items: Device[]; serverUrl: string; transport: string }
@@ -20,7 +20,7 @@ export async function api<T>(path: string, body?: unknown, method?: 'GET' | 'POS
   const data = await response.json()
   if (!response.ok) {
     const messages: Record<string, string> = {
-      ACCOUNT_EXISTS: '该邮箱已有账号或已关联设备。', ACCOUNT_NOT_FOUND: '账号不存在，请刷新后重试。',
+      REAUTH_FAILED: '当前密码错误，请重试。', ACCOUNT_EXISTS: '该邮箱已有账号或已关联设备。', ACCOUNT_NOT_FOUND: '账号不存在，请刷新后重试。',
       ADMIN_REQUIRED: '需要管理员权限。', ADMIN_PROTECTED: '请先由部署者收回该账号的管理员权限。', OWNER_REQUIRED: '只有部署者可修改管理员权限。',
       ACCOUNT_DISABLED: '请先启用账号。', RELAY_NOT_CONFIGURED: '中继配置已失效，请刷新。',
       INVALID_MESSAGE: '请检查输入的邮箱和密码。', AUTH_INVALID: '账号或密码错误，请重试。', ACCOUNT_AUTH_REQUIRED: '登录已过期，请重新登录。', RATE_LIMITED: '请求频繁，请稍后重试。', DEVICE_NOT_FOUND: '设备不存在，请刷新后重试。', DEVICE_REVOKED: '该设备已被撤销，请重新登录。' }

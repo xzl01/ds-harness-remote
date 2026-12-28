@@ -6,7 +6,7 @@ import { normalizeServerUrl } from './config.js';
 import { AuthorizationChangedError, ServerCredentialStore, atomicWritePrivate, readPrivateJson } from './server-credentials.js';
 import { ServerApiError, type FetchImplementation } from './server-api.js';
 import type { HostIdentity } from './identity-store.js';
-import { pairingCreatedSchema, pairingStatusSchema, savedPairingSchema, type PairingCredentials, type PairingAuthorization, type HostPairingView } from './pairing-contract.js';
+import { type pairingDeviceSchema, pairingCreatedSchema, pairingStatusSchema, savedPairingSchema, type PairingCredentials, type PairingAuthorization, type HostPairingView } from './pairing-contract.js';
 import { uuidV7 } from './ids.js';
 const root = '/api/v1/device-pairing/sessions';
 type Saved = z.infer<typeof savedPairingSchema> & { generation?: string };
@@ -38,7 +38,7 @@ export class HostPairing {
     private readonly serverUrl: string;
     private readonly lifetime = new AbortController();
     private queue: Promise<unknown> = Promise.resolve();
-    constructor(serverUrl: string, directory: string, private readonly identity: HostIdentity, private readonly descriptor: Record<string, unknown>, private readonly adopt: (value: PairingCredentials, authorization: PairingAuthorization) => Promise<void>, private readonly fetcher: FetchImplementation = fetch, httpServerAllowlist: readonly string[] = []) {
+    constructor(serverUrl: string, directory: string, private readonly identity: HostIdentity, private readonly descriptor: Record<string, unknown>, private readonly adopt: (value: PairingCredentials, authorization: PairingAuthorization, mobile: z.infer<typeof pairingDeviceSchema>) => Promise<void>, private readonly fetcher: FetchImplementation = fetch, httpServerAllowlist: readonly string[] = []) {
         this.serverUrl = normalizeServerUrl(serverUrl, httpServerAllowlist);
         this.store = new ServerCredentialStore(directory);
         this.path = join(directory, 'host-pairing.json');
@@ -77,7 +77,7 @@ export class HostPairing {
                 raw = this.crypt(saved.submission, id, false);
             }
             else {
-                if (saved.state !== 'claimed' || typeof code !== 'string' || !/^[0-9]{8}$/.test(code))
+                if (!saved.mobile || saved.state !== 'claimed' || typeof code !== 'string' || !/^[0-9]{8}$/.test(code))
                     throw new ServerApiError('INVALID_MESSAGE', 'Confirm on the phone and enter 8 digits.', false);
                 raw = JSON.stringify({ submissionId: uuidV7(), verificationCode: code });
                 saved.submission = this.crypt(raw, id, true);
@@ -146,6 +146,8 @@ export class HostPairing {
         if (r.sessionId !== s.session.sessionId || r.expiresAt !== s.session.expiresAt)
             throw new ServerApiError('INVALID_MESSAGE', 'Pairing session changed.', false);
         this.assertHost(r.host);
+        // Never authorize a device solely from a server-supplied terminal state.
+        const confirmedMobile = s.mobile;
         if (r.mobile) {
             if (r.mobile.role !== 'client' || r.mobile.deviceId === this.identity.deviceId || r.mobile.identityKey === this.identity.publicKey
                 || s.mobile && (s.mobile.deviceId !== r.mobile.deviceId || s.mobile.identityKey !== r.mobile.identityKey))
@@ -159,7 +161,10 @@ export class HostPairing {
             if (r.credentials.pairingRestricted && !r.credentials.inboundOnly)
                 throw new ServerApiError('DEVICE_SCOPE_REQUIRED', 'Paired Host must remain inbound only.', false);
             if (!s.localSaved) {
-                await this.adopt(r.credentials, { generation: s.generation, sessionId: s.session.sessionId });
+                if (!confirmedMobile || !s.submission || !r.attemptConsumed || !r.submissionId ||
+                    JSON.parse(this.crypt(s.submission, s.session.sessionId, false)).submissionId !== r.submissionId)
+                    throw new ServerApiError('PAIRING_DEVICE_CONFLICT', 'Missing matching local confirmation.', false);
+                await this.adopt(r.credentials, { generation: s.generation, sessionId: s.session.sessionId }, confirmedMobile);
                 s.localSaved = true;
             }
         }

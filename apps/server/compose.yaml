@@ -33,6 +33,10 @@ services:
       - server-data:/data
     restart: unless-stopped
     init: true
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
 
 volumes:
   server-data:

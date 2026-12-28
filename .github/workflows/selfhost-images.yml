@@ -32,7 +32,7 @@ jobs:
       DSH_IMAGE_TAG: sha-${{ github.sha }}
       GATEWAY_DIR: .deps/dsh-go/services/gateway-relay
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - name: Prepare pinned DSH Go relay with the matching personal relay adapter
@@ -43,24 +43,27 @@ jobs:
           git init -q .deps/dsh-go
           git -C .deps/dsh-go fetch --no-tags --depth=1 https://github.com/ccch1mneyyy/dsh-go.git "$pin"
           git -C .deps/dsh-go checkout -q FETCH_HEAD -- services/gateway-relay LICENSE
-          cp .deps/dsh-go/LICENSE apps/server/gateway-multi.mjs "$GATEWAY_DIR/"
-          printf '\nCOPY LICENSE gateway-multi.mjs ./\n' >> "$GATEWAY_DIR/Dockerfile"
+          cp .deps/dsh-go/LICENSE "$GATEWAY_DIR/"
+          printf '\nCOPY --from=upstream LICENSE ./\n' >> apps/server/Dockerfile.gateway
           echo "DSH_GO_REVISION=$pin" >> "$GITHUB_ENV"
 
-      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
         with:
           platforms: arm64
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build Gateway Relay
-        uses: docker/build-push-action@v6
+        id: gateway
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
-          context: ${{ env.GATEWAY_DIR }}
+          context: apps/server
+          file: apps/server/Dockerfile.gateway
+          build-contexts: upstream=${{ env.GATEWAY_DIR }}
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ env.REGISTRY }}/gateway-relay:${{ env.DSH_IMAGE_TAG }}
@@ -72,7 +75,8 @@ jobs:
           cache-from: type=gha,scope=selfhost-gateway
           cache-to: type=gha,mode=max,scope=selfhost-gateway
       - name: Build Remote Server
-        uses: docker/build-push-action@v6
+        id: remote
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
           file: apps/server/Dockerfile
@@ -85,11 +89,53 @@ jobs:
           cache-from: type=gha,scope=selfhost-server
           cache-to: type=gha,mode=max,scope=selfhost-server
 
+      - name: Scan both architectures before promotion
+        env:
+          SERVER: ${{ steps.remote.outputs.digest }}
+          GATEWAY: ${{ steps.gateway.outputs.digest }}
+        run: |
+          set -euo pipefail
+          [[ "$SERVER" =~ ^sha256:[a-f0-9]{64}$ && "$GATEWAY" =~ ^sha256:[a-f0-9]{64}$ ]]
+          echo "DSH_SERVER_DIGEST=@$SERVER" >> "$GITHUB_ENV"
+          echo "DSH_GATEWAY_DIGEST=@$GATEWAY" >> "$GITHUB_ENV"
+          curl -fsSL --retry 4 https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz -o "$RUNNER_TEMP/trivy.tar.gz"
+          echo "c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6  $RUNNER_TEMP/trivy.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/trivy.tar.gz" -C "$RUNNER_TEMP" trivy
+          mkdir reports
+          edge=$(awk '/image: caddy:/ {print $2}' apps/server/compose.friends.yaml)
+          failed=0
+          for arch in amd64 arm64; do
+            for name in server gateway-relay edge; do
+              case "$name" in
+                server) image="$REGISTRY/$name@$SERVER" ;;
+                gateway-relay) image="$REGISTRY/$name@$GATEWAY" ;;
+                edge) image="$edge" ;;
+              esac
+              report="reports/$name-$arch"
+              "$RUNNER_TEMP/trivy" image --image-src remote --platform "linux/$arch" --scanners vuln \
+                --format json --output "$report.json" "$image"
+              "$RUNNER_TEMP/trivy" convert --format cyclonedx --output "$report.cdx.json" "$report.json"
+              jq -r '.Results[]?.Vulnerabilities[]? | select((.Severity=="CRITICAL" or .Severity=="HIGH") and (.FixedVersion // "") != "") | [.VulnerabilityID,.PkgName,.InstalledVersion,.FixedVersion] | @tsv' "$report.json" > "$report.blockers"
+              if [[ -s "$report.blockers" ]]; then
+                echo "::error::Fixable high or critical vulnerabilities in $name ($arch)"
+                cat "$report.blockers"
+                failed=1
+              fi
+            done
+          done
+          exit "$failed"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always() && hashFiles('reports/*.json') != ''
+        with:
+          name: image-security-${{ github.sha }}
+          path: reports/
       - name: Verify manifests and run HTTPS deployment checks
         working-directory: apps/server
         run: |
           for name in server gateway-relay; do
-            docker buildx imagetools inspect "$REGISTRY/$name:$DSH_IMAGE_TAG" --raw |
+            digest="$DSH_SERVER_DIGEST"
+            if [[ $name == gateway-relay ]]; then digest="$DSH_GATEWAY_DIGEST"; fi
+            docker buildx imagetools inspect "$REGISTRY/$name$digest" --raw |
               jq -e '[.manifests[].platform | select(.os == "linux") | .architecture] | unique == ["amd64","arm64"]'
           done
           umask 077
@@ -106,13 +152,15 @@ jobs:
           "${compose[@]}" config --format json | jq -e 'all(.services[]; .build == null)'
           trap '"${compose[@]}" down -v' EXIT
           "${compose[@]}" up -d --no-build --wait --wait-timeout 120
-          NODE_EXTRA_CA_CERTS="$DSH_TLS_DIR/fullchain.pem" node check-dual.mjs --friends
+          NODE_EXTRA_CA_CERTS="$DSH_TLS_DIR/fullchain.pem" node check-dual.mjs --friends --ci
 
       - name: Promote verified images
         run: |
           for name in server gateway-relay; do
             ref="$REGISTRY/$name"
-            docker buildx imagetools create -t "$ref:latest" "$ref:$DSH_IMAGE_TAG"
+            digest="$DSH_SERVER_DIGEST"
+            if [[ $name == gateway-relay ]]; then digest="$DSH_GATEWAY_DIGEST"; fi
+            docker buildx imagetools create -t "$ref:latest" "$ref$digest"
             echo "- \`$ref:$DSH_IMAGE_TAG\`" >> "$GITHUB_STEP_SUMMARY"
           done
 
@@ -122,8 +170,9 @@ jobs:
           mkdir -p deploy
           cp compose.yaml compose.friends.yaml compose.images.yaml Caddyfile.friends \
             .env.example check-dual.mjs README.zh.md README.md deploy/
-          echo "DSH_IMAGE_TAG=$DSH_IMAGE_TAG" >> deploy/.env.example
-      - uses: actions/upload-artifact@v7
+          printf '\nDSH_IMAGE_TAG=%s\nDSH_SERVER_DIGEST=%s\nDSH_GATEWAY_DIGEST=%s\n' \
+            "$DSH_IMAGE_TAG" "$DSH_SERVER_DIGEST" "$DSH_GATEWAY_DIGEST" >> deploy/.env.example
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: dsh-go-friends-${{ github.sha }}
           path: apps/server/deploy/

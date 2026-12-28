@@ -7,7 +7,7 @@ describe('plugin config', () => {
       enabled: true,
       role: 'host',
       hostControl: { enabled: true },
-      terminal: { enabled: true },
+      terminal: { enabled: false },
       hive: { enabled: false },
       remoteTools: { enabled: true },
       sidebar: { entry: 'compact' },
@@ -16,6 +16,7 @@ describe('plugin config', () => {
       codex: { enabled: false, binary: 'codex' },
       cursor: { enabled: false, binary: 'agent' },
     })
+    expect(resolveConfig({}, { DSH_REMOTE_TERMINAL_ENABLED: 'true' }).terminal.enabled).toBe(true)
     expect(resolveConfig({}, { DSH_REMOTE_TERMINAL_ENABLED: 'false' }).terminal.enabled).toBe(false)
     expect(resolveConfig({ sidebar: { entry: 'standard' } }, {}).sidebar.entry).toBe('standard')
   })

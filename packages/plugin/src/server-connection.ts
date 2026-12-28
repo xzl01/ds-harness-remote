@@ -933,10 +933,15 @@ export class HostServerConnection {
       membershipId = descriptor.membershipId
       const existing = this.identities.trustedPeer(descriptor.deviceId)
       const stalePin = existing !== undefined && existing.publicKey !== descriptor.identityKey
-      // A stale pin means the peer re-authorized with the account and obtained a new
-      // identity key. descriptor.identityKey has already been validated against the
-      // account directory above, so rotating the pin for the same membership is safe
-      // when the operator opts in via config.rotatePinnedPeerKey.
+      // Directory membership alone cannot introduce an unknown key. QR
+      // confirmations pin the phone locally before reconnecting.
+      if ((!existing || stalePin) && !this.config.approvedClientKeys?.includes(descriptor.identityKey)) {
+        this.sendControl('connect.rejected', { connectionId: payload.connectionId })
+        this.logger.warn('client needs local QR pairing or approvedClientKeys', {
+          clientDeviceId: shortId(payload.clientDeviceId),
+        })
+        return
+      }
       const rotateStalePin = stalePin
         && this.config.rotatePinnedPeerKey
         && existing.membershipId === descriptor.membershipId

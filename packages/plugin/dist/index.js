@@ -76935,7 +76935,6 @@ var RemoteRpcPolicy = class {
 };
 
 // packages/plugin/src/config.ts
-var DEFAULT_REMOTE_SERVER_URL = "https://dsh.r2049.cn";
 var DEFAULT_DETACHED_APPROVAL_GRACE_SEC = 300;
 var MAX_DETACHED_APPROVAL_GRACE_SEC = 600;
 function clampDetachedApprovalGraceSec(value) {
@@ -76946,6 +76945,7 @@ var entryConfigSchema = Schema.object({
   enabled: Schema.boolean(),
   role: Schema.union(["host", "client", "both"]),
   serverUrl: Schema.string(),
+  approvedClientKeys: Schema.array(Schema.string()),
   httpServerAllowlist: Schema.array(Schema.string()),
   remoteRpcPluginGrants: Schema.transform(Schema.any(), storedRemoteRpcPlugins, true),
   dsBotEnabled: Schema.boolean(),
@@ -77001,6 +77001,7 @@ var configSchema = external_exports.object({
   enabled: external_exports.boolean().optional(),
   role: external_exports.enum(["host", "client", "both"]).optional(),
   serverUrl: external_exports.string().url().optional(),
+  approvedClientKeys: external_exports.array(external_exports.string().regex(/^[A-Za-z0-9_-]{43}$/)).max(128).optional(),
   httpServerAllowlist: external_exports.array(external_exports.string().trim().min(1).max(128)).max(64).optional(),
   remoteRpcPluginGrants: external_exports.unknown().transform(storedRemoteRpcPlugins).optional(),
   dsBotEnabled: external_exports.boolean().optional(),
@@ -77066,7 +77067,7 @@ function resolveConfig(input4 = {}, env = process.env) {
     agentShareEnabled: parsed.agentShareEnabled ?? true,
     deviceName: parsed.deviceName ?? env.DSH_REMOTE_DEVICE_NAME ?? hostname3(),
     hostControl: { enabled: parsed.hostControl?.enabled ?? true },
-    terminal: { enabled: parsed.terminal?.enabled ?? (env.DSH_REMOTE_TERMINAL_ENABLED === void 0 || env.DSH_REMOTE_TERMINAL_ENABLED === "true") },
+    terminal: { enabled: parsed.terminal?.enabled ?? env.DSH_REMOTE_TERMINAL_ENABLED === "true" },
     hive: { enabled: parsed.hive?.enabled ?? env.DSH_REMOTE_HIVE === "1" },
     remoteTools: { enabled: parsed.remoteTools?.enabled ?? true },
     sidebar: { entry: parsed.sidebar?.entry ?? DEFAULT_SIDEBAR_ENTRY },
@@ -77074,6 +77075,7 @@ function resolveConfig(input4 = {}, env = process.env) {
     loopback: { ports: [...new Set(parsed.loopback?.ports ?? [])] },
     forceRelay: parsed.forceRelay ?? false,
     detachedApprovalGraceSec: clampDetachedApprovalGraceSec(parsed.detachedApprovalGraceSec),
+    approvedClientKeys: parsed.approvedClientKeys ?? (env.DSH_REMOTE_APPROVED_CLIENT_KEYS ?? "").split(",").map((key) => key.trim()).filter(Boolean),
     rotatePinnedPeerKey: parsed.rotatePinnedPeerKey ?? false,
     logLevel: parsed.logLevel ?? "info",
     reconnect: {
@@ -133312,7 +133314,7 @@ var PluginControlRuntime = class {
       ...current,
       logLevel: value.debugLogging === void 0 ? current.logLevel : value.debugLogging ? "debug" : "info",
       hive: { enabled: value.hiveEnabled ?? current.hive?.enabled ?? false },
-      terminal: { enabled: value.terminalEnabled === void 0 ? current.terminal?.enabled ?? true : value.terminalEnabled },
+      terminal: { enabled: value.terminalEnabled === void 0 ? current.terminal?.enabled ?? false : value.terminalEnabled },
       remoteTools: { enabled: value.remoteToolsEnabled === void 0 ? current.remoteTools?.enabled ?? true : value.remoteToolsEnabled },
       loopback: { ports: value.ports === void 0 ? current.loopback?.ports ?? [] : value.ports }
     });
@@ -135306,7 +135308,7 @@ var HostPairing = class {
           throw new ServerApiError("PAIRING_ATTEMPT_USED", "Recover the original submission without changing the code.", false);
         raw = this.crypt(saved.submission, id7, false);
       } else {
-        if (saved.state !== "claimed" || typeof code !== "string" || !/^[0-9]{8}$/.test(code))
+        if (!saved.mobile || saved.state !== "claimed" || typeof code !== "string" || !/^[0-9]{8}$/.test(code))
           throw new ServerApiError("INVALID_MESSAGE", "Confirm on the phone and enter 8 digits.", false);
         raw = JSON.stringify({ submissionId: uuidV7(), verificationCode: code });
         saved.submission = this.crypt(raw, id7, true);
@@ -135377,6 +135379,7 @@ var HostPairing = class {
     if (r.sessionId !== s.session.sessionId || r.expiresAt !== s.session.expiresAt)
       throw new ServerApiError("INVALID_MESSAGE", "Pairing session changed.", false);
     this.assertHost(r.host);
+    const confirmedMobile = s.mobile;
     if (r.mobile) {
       if (r.mobile.role !== "client" || r.mobile.deviceId === this.identity.deviceId || r.mobile.identityKey === this.identity.publicKey || s.mobile && (s.mobile.deviceId !== r.mobile.deviceId || s.mobile.identityKey !== r.mobile.identityKey))
         throw new ServerApiError("PAIRING_DEVICE_CONFLICT", "Phone identity changed.", false);
@@ -135389,7 +135392,9 @@ var HostPairing = class {
       if (r.credentials.pairingRestricted && !r.credentials.inboundOnly)
         throw new ServerApiError("DEVICE_SCOPE_REQUIRED", "Paired Host must remain inbound only.", false);
       if (!s.localSaved) {
-        await this.adopt(r.credentials, { generation: s.generation, sessionId: s.session.sessionId });
+        if (!confirmedMobile || !s.submission || !r.attemptConsumed || !r.submissionId || JSON.parse(this.crypt(s.submission, s.session.sessionId, false)).submissionId !== r.submissionId)
+          throw new ServerApiError("PAIRING_DEVICE_CONFLICT", "Missing matching local confirmation.", false);
+        await this.adopt(r.credentials, { generation: s.generation, sessionId: s.session.sessionId }, confirmedMobile);
         s.localSaved = true;
       }
     }
@@ -137609,6 +137614,13 @@ var HostServerConnection = class {
       membershipId = descriptor2.membershipId;
       const existing = this.identities.trustedPeer(descriptor2.deviceId);
       const stalePin = existing !== void 0 && existing.publicKey !== descriptor2.identityKey;
+      if ((!existing || stalePin) && !this.config.approvedClientKeys?.includes(descriptor2.identityKey)) {
+        this.sendControl("connect.rejected", { connectionId: payload.connectionId });
+        this.logger.warn("client needs local QR pairing or approvedClientKeys", {
+          clientDeviceId: shortId3(payload.clientDeviceId)
+        });
+        return;
+      }
       const rotateStalePin = stalePin && this.config.rotatePinnedPeerKey && existing.membershipId === descriptor2.membershipId;
       if (stalePin && !rotateStalePin) {
         this.sendControl("connect.rejected", { connectionId: payload.connectionId });
@@ -144857,8 +144869,18 @@ var HostPluginRuntime = class {
       platform: process.platform,
       identityKey: this.identity.publicKey,
       ...this.harnessVersion === void 0 ? {} : { harnessVersion: this.harnessVersion }
-    }, async (result, authorization) => {
+    }, async (result, authorization, mobile) => {
+      const existing = this.identities.trustedPeer(mobile.deviceId);
+      if (existing && existing.publicKey !== mobile.identityKey) {
+        throw new ServerApiError("PAIRING_DEVICE_CONFLICT", "Phone identity changed.", false);
+      }
       await this.serverApi.adoptPairing(result, authorization);
+      if (!existing) await this.identities.trustPeer({
+        deviceId: mobile.deviceId,
+        publicKey: mobile.identityKey,
+        name: mobile.name,
+        platform: mobile.platform
+      });
       if (!this.closed) this.serverConnection?.reconnect();
     }, fetch, this.config.httpServerAllowlist);
   }
@@ -146317,7 +146339,8 @@ async function hostContext(runtime) {
   return { api, identities, identity: identity3, deviceName };
 }
 function selectedServer(env) {
-  return normalizeServerUrl(env.DSH_REMOTE_SERVER ?? DEFAULT_REMOTE_SERVER_URL);
+  if (!env.DSH_REMOTE_SERVER) throw new CliUsageError("Set DSH_REMOTE_SERVER to your self-hosted Server origin first.");
+  return normalizeServerUrl(env.DSH_REMOTE_SERVER);
 }
 function resolveDependencies(input4) {
   return {
@@ -146498,7 +146521,7 @@ function helpText() {
     "",
     "login uses an available QR provider (preferring Zhihu). Use login list to see available providers.",
     "reauthorize renews credentials for the existing Host identity only; --email uses password sign-in, --qr uses an OAuth QR provider.",
-    `Set DSH_REMOTE_SERVER to select the Server (default ${DEFAULT_REMOTE_SERVER_URL}).`,
+    `Set DSH_REMOTE_SERVER to select your self-hosted Server (required).`,
     "Host configuration is not exposed by this CLI yet. Restart the Harness instance after login or logout.",
     ""
   ].join("\n");

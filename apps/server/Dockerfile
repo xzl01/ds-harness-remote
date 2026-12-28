@@ -1,4 +1,4 @@
-FROM node:22-bookworm-slim AS build
+FROM --platform=$BUILDPLATFORM node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS build
 WORKDIR /workspace
 RUN corepack enable && corepack prepare pnpm@9.15.4 --activate
 
@@ -27,13 +27,14 @@ RUN rm -rf /out/node_modules/@ds-harness-remote/protocol \
     && cp -R packages/protocol/dist /out/node_modules/@ds-harness-remote/protocol/dist \
     && chmod -R a+rX /out
 
-FROM node:22-bookworm-slim AS runtime
+FROM node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400 AS runtime
+RUN rm -rf /usr/local/lib/node_modules /opt/yarn-* /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/yarn* /usr/local/bin/corepack
 ENV NODE_ENV=production \
     DSH_SERVER_HOST=0.0.0.0 \
     DSH_SERVER_PORT=8080 \
     DSH_SERVER_DATA_FILE=/data/state.json
 WORKDIR /app
-COPY --from=build --chown=node:node /out/ ./
+COPY --from=build /out/ ./
 RUN mkdir /data /relay-control && chown node:node /data /relay-control && chmod 700 /relay-control
 USER node
 # Resolve the actual server import graph in the final image, including protocol.

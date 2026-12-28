@@ -6,7 +6,6 @@ import { DEFAULT_SIDEBAR_ENTRY, type SidebarEntryStyle } from './sidebar-entry.j
 import { storedRemoteRpcPlugins, type RemoteRpcPlugin } from './remote-rpc-plugins.js'
 import { MAX_ADDITIONAL_REMOTE_RPC_ENDPOINTS, normalizeRemoteRpcAllowlist, storedRemoteRpcAllowlist } from './remote-rpc-allowlist.js'
 
-export const DEFAULT_REMOTE_SERVER_URL = 'https://dsh.r2049.cn'
 export const DEFAULT_DETACHED_APPROVAL_GRACE_SEC = 300
 export const MAX_DETACHED_APPROVAL_GRACE_SEC = 600
 
@@ -19,6 +18,8 @@ export interface Config {
   enabled?: boolean
   role?: 'host' | 'client' | 'both'
   serverUrl?: string
+  /** Preapproved client public keys for first contact without local QR confirmation. */
+  approvedClientKeys?: string[]
   /** Additional hosts or CIDR ranges that may use HTTP for a self-hosted Server. */
   httpServerAllowlist?: string[]
   /** Host-local additional Harness unary RPC endpoints exposed to Remote peers (exact `<namespace>/<method>`). */
@@ -47,7 +48,7 @@ export interface Config {
   /**
    * When a known peer device presents a NEW identity key after re-authorizing with the
    * same account membership (e.g. the peer reinstalled the Harness), rotate the pinned
-   * key instead of rejecting the connection. The new key is validated against the
+   * key only when the new key is also locally allowlisted. It is validated against the
    * account directory before this policy applies. Default: false (pin strictly).
    */
   rotatePinnedPeerKey?: boolean
@@ -106,6 +107,7 @@ export interface ResolvedConfig {
   enabled: boolean
   role: 'host' | 'client' | 'both'
   serverUrl?: string
+  approvedClientKeys?: string[]
   httpServerAllowlist: string[]
   remoteRpcAllowlist: string[]
   remoteRpcPluginGrants?: RemoteRpcPlugin[]
@@ -155,6 +157,7 @@ export const entryConfigSchema: s<Config> = s.object({
   enabled: s.boolean(),
   role: s.union(['host', 'client', 'both'] as const),
   serverUrl: s.string(),
+  approvedClientKeys: s.array(s.string()),
   httpServerAllowlist: s.array(s.string()),
   remoteRpcPluginGrants: s.transform(s.any(), storedRemoteRpcPlugins, true),
   dsBotEnabled: s.boolean(),
@@ -222,6 +225,7 @@ const configSchema = z.object({
   enabled: z.boolean().optional(),
   role: z.enum(['host', 'client', 'both']).optional(),
   serverUrl: z.string().url().optional(),
+  approvedClientKeys: z.array(z.string().regex(/^[A-Za-z0-9_-]{43}$/)).max(128).optional(),
   httpServerAllowlist: z.array(z.string().trim().min(1).max(128)).max(64).optional(),
   remoteRpcPluginGrants: z.unknown().transform(storedRemoteRpcPlugins).optional(),
   dsBotEnabled: z.boolean().optional(),
@@ -292,7 +296,7 @@ export function resolveConfig(input: ConfigInput = {}, env: NodeJS.ProcessEnv = 
     agentShareEnabled: parsed.agentShareEnabled ?? true,
     deviceName: parsed.deviceName ?? env.DSH_REMOTE_DEVICE_NAME ?? hostname(),
     hostControl: { enabled: parsed.hostControl?.enabled ?? true },
-    terminal: { enabled: parsed.terminal?.enabled ?? (env.DSH_REMOTE_TERMINAL_ENABLED === undefined || env.DSH_REMOTE_TERMINAL_ENABLED === 'true') },
+    terminal: { enabled: parsed.terminal?.enabled ?? (env.DSH_REMOTE_TERMINAL_ENABLED === 'true') },
     hive: { enabled: parsed.hive?.enabled ?? (env.DSH_REMOTE_HIVE === '1') },
     remoteTools: { enabled: parsed.remoteTools?.enabled ?? true },
     sidebar: { entry: parsed.sidebar?.entry ?? DEFAULT_SIDEBAR_ENTRY },
@@ -300,6 +304,7 @@ export function resolveConfig(input: ConfigInput = {}, env: NodeJS.ProcessEnv = 
     loopback: { ports: [...new Set(parsed.loopback?.ports ?? [])] },
     forceRelay: parsed.forceRelay ?? false,
     detachedApprovalGraceSec: clampDetachedApprovalGraceSec(parsed.detachedApprovalGraceSec),
+    approvedClientKeys: parsed.approvedClientKeys ?? (env.DSH_REMOTE_APPROVED_CLIENT_KEYS ?? '').split(',').map(key => key.trim()).filter(Boolean),
     rotatePinnedPeerKey: parsed.rotatePinnedPeerKey ?? false,
     logLevel: parsed.logLevel ?? 'info',
     reconnect: {

@@ -54,7 +54,7 @@ For dsh-TUI, install the matching [standalone TUI bundle](https://github.com/lig
 
 ## Host permissions
 
-The host checks both account membership and the device identity it trusts locally. The remote terminal is enabled by default and runs as the host user independently of Agent approvals. You can disable it in **Remote** settings on the host.
+The host checks both account membership and the device identity it trusts locally. Set the self-hosted URL explicitly (CLI uses `DSH_REMOTE_SERVER`). New clients require a locally confirmed DSH Go pairing or a verified public key in the Host's `approvedClientKeys` array. Existing pins are retained. The remote terminal defaults to off. If enabled in **Remote** settings, it runs as the host user independently of Agent approvals.
 
 [中文说明](https://github.com/liguobao/ds-harness-remote/blob/main/docs/README.zh.md) · [Installation](https://github.com/liguobao/ds-harness-remote/blob/main/docs/installation.md) · [Compatibility](https://github.com/liguobao/ds-harness-remote/blob/main/docs/compatibility.md) · [Remote Agent tools](https://github.com/liguobao/ds-harness-remote/blob/main/docs/remote-tools.md) · [Changelog](https://github.com/liguobao/ds-harness-remote/blob/main/docs/CHANGELOG.md)
 

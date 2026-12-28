@@ -29,7 +29,7 @@ describe('Remote CLI', () => {
     const output = writer()
     const errors = writer()
     const dependencies = {
-      env: { DSH_HOME: dshHome, DSH_REMOTE_DEVICE_NAME: 'Legacy Host' },
+      env: { DSH_REMOTE_SERVER: 'https://dsh.r2049.cn', DSH_HOME: dshHome, DSH_REMOTE_DEVICE_NAME: 'Legacy Host' },
       stdout: output,
       stderr: errors,
       createHostApi: () => ({
@@ -54,6 +54,9 @@ describe('Remote CLI', () => {
   it('routes CLI authentication and local identities by the configured origin without falling back on invalid input', async () => {
     const home = join(tmpdir(), `ds-harness-remote-cli-origin-${crypto.randomUUID()}`)
     directories.push(home)
+    const errors = writer()
+    expect(await runCli(['status'], { env: { DSH_HOME: home }, stderr: errors })).toBe(2)
+    expect(errors.text).toContain('DSH_REMOTE_SERVER')
     const origin = 'https://login.example.net:9443'
     const env = { DSH_HOME: home, DSH_REMOTE_SERVER: origin + '/' }
     const fetcher = vi.fn(async () => json({ items: [] }))
@@ -102,7 +105,7 @@ describe('Remote CLI', () => {
     }) as unknown as typeof fetch
 
     await expect(runCli(['login', 'github'], {
-      env: { DSH_HOME: dshHome },
+      env: { DSH_REMOTE_SERVER: 'https://dsh.r2049.cn', DSH_HOME: dshHome },
       stdout: output,
       stderr: errors,
       renderQr: vi.fn(async () => '<terminal-qr>'),
@@ -144,7 +147,7 @@ describe('Remote CLI', () => {
     const poll = vi.fn(async () => ({ status: 'expired' as const }))
 
     await expect(runCli(['login'], {
-      env: { DSH_HOME: dshHome },
+      env: { DSH_REMOTE_SERVER: 'https://dsh.r2049.cn', DSH_HOME: dshHome },
       stdout: output,
       stderr: errors,
       renderQr: async () => '<zhihu-qr>',
@@ -168,7 +171,7 @@ describe('Remote CLI', () => {
   it('revokes the Host and rotates its local identity on logout', async () => {
     const dshHome = join(tmpdir(), `dsh-remote-cli-logout-${crypto.randomUUID()}`)
     directories.push(dshHome)
-    const env = { DSH_HOME: dshHome }
+    const env = { DSH_REMOTE_SERVER: 'https://dsh.r2049.cn', DSH_HOME: dshHome }
     const root = new IdentityStore({ env }).directory
     const directory = serverStorageDirectory(root, 'https://dsh.r2049.cn', 'host')
     const identities = new IdentityStore({ directory, env })
@@ -209,7 +212,7 @@ describe('Remote CLI', () => {
   it('reads verified legacy storage without renaming or writing it', async () => {
     const dshHome = join(tmpdir(), `dsh-remote-cli-status-${crypto.randomUUID()}`)
     directories.push(dshHome)
-    const env = { DSH_HOME: dshHome }
+    const env = { DSH_REMOTE_SERVER: 'https://dsh.r2049.cn', DSH_HOME: dshHome }
     const root = join(dshHome, 'remote')
     const directory = serverStorageDirectory(root, 'https://dsh.r2049.cn', 'host')
     const identity = await new IdentityStore({ directory, env }).loadOrCreate('CLI status Host')
@@ -256,7 +259,7 @@ describe('Remote CLI', () => {
   it('reports out-of-range credential timestamps without failing', async () => {
     const dshHome = join(tmpdir(), `dsh-remote-cli-status-range-${crypto.randomUUID()}`)
     directories.push(dshHome)
-    const env = { DSH_HOME: dshHome }
+    const env = { DSH_REMOTE_SERVER: 'https://dsh.r2049.cn', DSH_HOME: dshHome }
     const directory = serverStorageDirectory(new IdentityStore({ env }).directory, 'https://dsh.r2049.cn', 'host')
     const identity = await new IdentityStore({ directory, env, role: 'host' }).loadOrCreate('Range Host')
     await new ServerCredentialStore(directory).save({
@@ -286,7 +289,7 @@ describe('Remote CLI', () => {
     directories.push(dshHome)
     const output = writer()
 
-    await expect(runCli(['status'], { env: { DSH_HOME: dshHome }, stdout: output })).resolves.toBe(0)
+    await expect(runCli(['status'], { env: { DSH_REMOTE_SERVER: 'https://dsh.r2049.cn', DSH_HOME: dshHome }, stdout: output })).resolves.toBe(0)
 
     expect(output.text).toContain('Device: not initialized')
     await expect(stat(dshHome)).rejects.toMatchObject({ code: 'ENOENT' })
@@ -295,7 +298,7 @@ describe('Remote CLI', () => {
   it('keeps status read-only when the device name differs from the stored identity', async () => {
     const dshHome = join(tmpdir(), `dsh-remote-cli-status-name-${crypto.randomUUID()}`)
     directories.push(dshHome)
-    const env = { DSH_HOME: dshHome, DSH_REMOTE_DEVICE_NAME: 'Temporary Name' }
+    const env = { DSH_REMOTE_SERVER: 'https://dsh.r2049.cn', DSH_HOME: dshHome, DSH_REMOTE_DEVICE_NAME: 'Temporary Name' }
     const directory = serverStorageDirectory(new IdentityStore({ env }).directory, 'https://dsh.r2049.cn', 'host')
     const identity = await new IdentityStore({ directory, env, role: 'host' }).loadOrCreate('Stored Host')
     await new ServerCredentialStore(directory).save({
@@ -326,7 +329,7 @@ describe('Remote CLI', () => {
   it('reports a credential inside the refresh window without rotating it or requesting a new token', async () => {
     const dshHome = join(tmpdir(), `dsh-remote-cli-status-expiring-${crypto.randomUUID()}`)
     directories.push(dshHome)
-    const env = { DSH_HOME: dshHome }
+    const env = { DSH_REMOTE_SERVER: 'https://dsh.r2049.cn', DSH_HOME: dshHome }
     const directory = serverStorageDirectory(new IdentityStore({ env }).directory, 'https://dsh.r2049.cn', 'host')
     const identity = await new IdentityStore({ directory, env, role: 'host' }).loadOrCreate('Expiring Host')
     const now = Date.now()
@@ -363,7 +366,7 @@ describe('Remote CLI', () => {
   it('reports an expired access token as refresh due without rotating it', async () => {
     const dshHome = join(tmpdir(), `dsh-remote-cli-status-due-${crypto.randomUUID()}`)
     directories.push(dshHome)
-    const env = { DSH_HOME: dshHome }
+    const env = { DSH_REMOTE_SERVER: 'https://dsh.r2049.cn', DSH_HOME: dshHome }
     const directory = serverStorageDirectory(new IdentityStore({ env }).directory, 'https://dsh.r2049.cn', 'host')
     const identity = await new IdentityStore({ directory, env, role: 'host' }).loadOrCreate('Due Host')
     const now = Date.now()
@@ -398,7 +401,7 @@ describe('Remote CLI', () => {
   it('reports an expired refresh token without contacting the Server', async () => {
     const dshHome = join(tmpdir(), `dsh-remote-cli-status-expired-${crypto.randomUUID()}`)
     directories.push(dshHome)
-    const env = { DSH_HOME: dshHome }
+    const env = { DSH_REMOTE_SERVER: 'https://dsh.r2049.cn', DSH_HOME: dshHome }
     const directory = serverStorageDirectory(new IdentityStore({ env }).directory, 'https://dsh.r2049.cn', 'host')
     const identity = await new IdentityStore({ directory, env, role: 'host' }).loadOrCreate('Expired Host')
     const now = Date.now()
@@ -431,7 +434,7 @@ describe('Remote CLI', () => {
   it('resets local device identity via reset-identity command including legacy corrupt storage and rejects extra args', async () => {
     const dshHome = join(tmpdir(), `dsh-remote-cli-reset-${crypto.randomUUID()}`)
     directories.push(dshHome)
-    const env = { DSH_HOME: dshHome }
+    const env = { DSH_REMOTE_SERVER: 'https://dsh.r2049.cn', DSH_HOME: dshHome }
     const legacyRoot = join(dshHome, 'remote')
     const hostLegacyDir = serverStorageDirectory(legacyRoot, 'https://dsh.r2049.cn', 'host')
     const clientLegacyDir = serverStorageDirectory(legacyRoot, 'https://dsh.r2049.cn', 'client')
@@ -463,7 +466,7 @@ describe('Remote CLI', () => {
   it('succeeds on logout even when local device identity is corrupt', async () => {
     const dshHome = join(tmpdir(), `dsh-remote-cli-corrupt-logout-${crypto.randomUUID()}`)
     directories.push(dshHome)
-    const env = { DSH_HOME: dshHome }
+    const env = { DSH_REMOTE_SERVER: 'https://dsh.r2049.cn', DSH_HOME: dshHome }
     const root = new IdentityStore({ env }).directory
     const directory = serverStorageDirectory(root, 'https://dsh.r2049.cn', 'host')
     const identities = new IdentityStore({ directory, env, role: 'host' })
@@ -486,7 +489,7 @@ describe('Remote CLI', () => {
   it('clears pairing-host-only policy on logout', async () => {
     const dshHome = join(tmpdir(), `dsh-remote-cli-pairing-logout-${crypto.randomUUID()}`)
     directories.push(dshHome)
-    const env = { DSH_HOME: dshHome }
+    const env = { DSH_REMOTE_SERVER: 'https://dsh.r2049.cn', DSH_HOME: dshHome }
     const root = new IdentityStore({ env }).directory
     const directory = serverStorageDirectory(root, 'https://dsh.r2049.cn', 'host')
     const identities = new IdentityStore({ directory, env, role: 'host' })
@@ -529,7 +532,7 @@ describe('Remote CLI', () => {
         const prompt = vi.fn()
         const createIdentityStore = vi.fn()
         const createHostApi = vi.fn()
-        const env = { DSH_HOME: join(tmpdir(), `dsh-cli-args-${crypto.randomUUID()}`) }
+        const env = { DSH_REMOTE_SERVER: 'https://dsh.r2049.cn', DSH_HOME: join(tmpdir(), `dsh-cli-args-${crypto.randomUUID()}`) }
         directories.push(env.DSH_HOME)
         expect(await runCli(['reauthorize', ...args], {
           env, stdout: writer(), stderr: writer(), prompt, createIdentityStore, createHostApi,
@@ -545,7 +548,7 @@ describe('Remote CLI', () => {
   it('refuses to reauthorize a Host without an existing identity', async () => {
     const dshHome = join(tmpdir(), `ds-harness-remote-cli-reauthorize-missing-${crypto.randomUUID()}`)
     directories.push(dshHome)
-    const env = { DSH_HOME: dshHome }
+    const env = { DSH_REMOTE_SERVER: 'https://dsh.r2049.cn', DSH_HOME: dshHome }
     const output = writer()
     const errors = writer()
     const createHostApi = vi.fn()
@@ -562,7 +565,7 @@ describe('Remote CLI', () => {
   it('reauthorizes the existing Host identity without creating a new device or rotating keys', async () => {
     const dshHome = join(tmpdir(), `ds-harness-remote-cli-reauthorize-${crypto.randomUUID()}`)
     directories.push(dshHome)
-    const env = { DSH_HOME: dshHome }
+    const env = { DSH_REMOTE_SERVER: 'https://dsh.r2049.cn', DSH_HOME: dshHome }
     const root = new IdentityStore({ env }).directory
     const directory = serverStorageDirectory(root, 'https://dsh.r2049.cn', 'host')
     const identities = new IdentityStore({ directory, env, role: 'host' })
@@ -607,7 +610,7 @@ describe('Remote CLI', () => {
   it('prompts for a two-factor code during reauthorization', async () => {
     const dshHome = join(tmpdir(), `ds-harness-remote-cli-reauthorize-2fa-${crypto.randomUUID()}`)
     directories.push(dshHome)
-    const env = { DSH_HOME: dshHome }
+    const env = { DSH_REMOTE_SERVER: 'https://dsh.r2049.cn', DSH_HOME: dshHome }
     const root = new IdentityStore({ env }).directory
     const directory = serverStorageDirectory(root, 'https://dsh.r2049.cn', 'host')
     await new IdentityStore({ directory, env, role: 'host' }).loadOrCreate('Headless Host')
@@ -645,7 +648,7 @@ describe('Remote CLI', () => {
   it('reports unsupported reauthorization after a two-factor challenge', async () => {
     const dshHome = join(tmpdir(), `ds-harness-remote-cli-reauthorize-2fa-unsupported-${crypto.randomUUID()}`)
     directories.push(dshHome)
-    const env = { DSH_HOME: dshHome }
+    const env = { DSH_REMOTE_SERVER: 'https://dsh.r2049.cn', DSH_HOME: dshHome }
     const root = new IdentityStore({ env }).directory
     const directory = serverStorageDirectory(root, 'https://dsh.r2049.cn', 'host')
     await new IdentityStore({ directory, env, role: 'host' }).loadOrCreate('Headless Host')
@@ -671,7 +674,7 @@ describe('Remote CLI', () => {
   it('fails closed when the Server does not support reauthorization and preserves local state', async () => {
     const dshHome = join(tmpdir(), `ds-harness-remote-cli-reauthorize-unsupported-${crypto.randomUUID()}`)
     directories.push(dshHome)
-    const env = { DSH_HOME: dshHome }
+    const env = { DSH_REMOTE_SERVER: 'https://dsh.r2049.cn', DSH_HOME: dshHome }
     const root = new IdentityStore({ env }).directory
     const directory = serverStorageDirectory(root, 'https://dsh.r2049.cn', 'host')
     const identities = new IdentityStore({ directory, env, role: 'host' })
@@ -709,7 +712,7 @@ describe('Remote CLI', () => {
   })
 
   it('does not overwrite a newer authorization saved while the user enters a second factor', async () => {
-    const env = { DSH_HOME: join(tmpdir(), `dsh-cli-2fa-race-${crypto.randomUUID()}`) }
+    const env = { DSH_REMOTE_SERVER: 'https://dsh.r2049.cn', DSH_HOME: join(tmpdir(), `dsh-cli-2fa-race-${crypto.randomUUID()}`) }
     directories.push(env.DSH_HOME)
     const serverUrl = 'https://dsh.r2049.cn'
     const directory = serverStorageDirectory(new IdentityStore({ env }).directory, serverUrl, 'host')
@@ -738,7 +741,7 @@ describe('Remote CLI', () => {
     await runScenarios(['no-qr', 'unknown-provider', 'lost-response'].map(name => ({
       name,
       run: async () => {
-        const env = { DSH_HOME: join(tmpdir(), `dsh-cli-qr-${crypto.randomUUID()}`) }
+        const env = { DSH_REMOTE_SERVER: 'https://dsh.r2049.cn', DSH_HOME: join(tmpdir(), `dsh-cli-qr-${crypto.randomUUID()}`) }
         directories.push(env.DSH_HOME)
         const serverUrl = 'https://dsh.r2049.cn'
         const directory = serverStorageDirectory(new IdentityStore({ env }).directory, serverUrl, 'host')
@@ -776,7 +779,7 @@ describe('Remote CLI', () => {
   it('reauthorizes the existing Host identity through an OAuth QR provider', async () => {
     const dshHome = join(tmpdir(), `ds-harness-remote-cli-reauthorize-qr-${crypto.randomUUID()}`)
     directories.push(dshHome)
-    const env = { DSH_HOME: dshHome }
+    const env = { DSH_REMOTE_SERVER: 'https://dsh.r2049.cn', DSH_HOME: dshHome }
     const root = new IdentityStore({ env }).directory
     const directory = serverStorageDirectory(root, 'https://dsh.r2049.cn', 'host')
     const original = await new IdentityStore({ directory, env, role: 'host' }).loadOrCreate('Headless Host')

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Alert, Button, Card, Drawer, Empty, Form, Input, Modal, Popconfirm, Space, Table, Tag, Typography } from 'antd'
 import { ArrowLeftOutlined, PlusOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons'
+import { confirmAction } from './confirmAction'
 import { api, RequestError, type Account, type Device } from './api'
 
 type ManagedDevice = Pick<Device, 'deviceId' | 'name' | 'role' | 'platform' | 'online' | 'lastSeenAt'>
@@ -21,8 +22,8 @@ export function PasswordDialog(props: PasswordAction & { onClose: () => void; on
     setSaving(true)
     setError('')
     try {
-      if (props.mode === 'create') await api('/admin/accounts', { email, password })
-      else if (props.mode === 'reset') await api('/admin/accounts', { email: props.account, password }, 'PATCH')
+      if (props.mode === 'create') await api('/admin/accounts', { email, password, currentPassword })
+      else if (props.mode === 'reset') await api('/admin/accounts', { email: props.account, password, currentPassword }, 'PATCH')
       else await api('/account/password', { currentPassword, password })
       form.resetFields()
       props.onSuccess()
@@ -38,9 +39,9 @@ export function PasswordDialog(props: PasswordAction & { onClose: () => void; on
           </Form.Item>
         : <><Paragraph strong className="selfhost-account">{props.account}</Paragraph>
             <Paragraph type="secondary">保存后，该账号的所有设备和浏览器都需要重新登录。该账号的个人中继配置将失效，Remote 扫码设备需要重新配对。</Paragraph></>}
-      {props.mode === 'self' && <Form.Item name="currentPassword" label="当前密码" rules={[{ required: true, message: '请输入当前密码' }]}>
+      <Form.Item name="currentPassword" label="你的当前密码" rules={[{ required: true, message: '请输入当前密码' }]}>
         <Input.Password autoComplete="current-password" />
-      </Form.Item>}
+      </Form.Item>
       <Form.Item name="password" label={props.mode === 'create' ? '初始密码' : '新密码'}
         rules={[{ required: true, min: 12, max: 1024, whitespace: true, message: '请输入 12 至 1024 个字符' }]}>
         <Input.Password autoComplete="new-password" placeholder="至少 12 个字符" />
@@ -109,7 +110,7 @@ export function AdminPage({ owner, onSignedOut }: { owner: boolean; onSignedOut:
               title={(m.isAdmin ? '收回' : '授予') + m.account + ' 的管理员权限？'}
               description="对方需要重新登录。管理员可管理普通账号及设备，不会获得其他主机的连接权限。"
               okText="确认" cancelText="取消"
-              onConfirm={() => refresh(() => api('/admin/roles', { email: m.account, admin: !m.isAdmin }, 'PATCH'),
+              onConfirm={() => refresh(() => confirmAction('/admin/roles', { email: m.account, admin: !m.isAdmin }, 'PATCH'),
                 m.isAdmin ? '已收回管理员权限' : '已授予管理员权限')}>
               <Button size="small" type="link" disabled={busy}>{m.isAdmin ? '收回管理权限' : '设为管理员'}</Button>
             </Popconfirm>}
@@ -118,7 +119,7 @@ export function AdminPage({ owner, onSignedOut }: { owner: boolean; onSignedOut:
               <Popconfirm title={(m.disabled ? '启用 ' : '停用 ') + m.account + '？'}
                 description={m.disabled ? '用户可重新登录，旧凭据仍然失效。' : '服务器将断开控制连接和个人中继，原凭据失效。'}
                 okText={m.disabled ? '启用' : '停用'} okButtonProps={{ danger: !m.disabled }}
-                onConfirm={() => refresh(() => api('/admin/accounts', { email: m.account, disabled: !m.disabled }, 'PATCH'),
+                onConfirm={() => refresh(() => confirmAction('/admin/accounts', { email: m.account, disabled: !m.disabled }, 'PATCH'),
                   m.disabled ? '账号已启用' : '账号已停用')}>
                 <Button type="link" size="small" danger={!m.disabled} disabled={busy}>{m.disabled ? '启用' : '停用'}</Button>
               </Popconfirm>
@@ -142,7 +143,7 @@ export function AdminPage({ owner, onSignedOut }: { owner: boolean; onSignedOut:
           <div><Text type="secondary" code>{d.deviceId}</Text></div>
         </div>
         {!current.isAdmin && <Popconfirm title="撤销设备？" description="该设备的凭据将永久失效，原设备 ID 无法再次登记。" okText="撤销" okButtonProps={{ danger: true }}
-          onConfirm={() => refresh(() => api('/admin/devices/' + encodeURIComponent(d.deviceId), undefined, 'DELETE'), '设备已撤销')}>
+          onConfirm={() => refresh(() => confirmAction('/admin/devices/' + encodeURIComponent(d.deviceId), undefined, 'DELETE'), '设备已撤销')}>
           <Button danger size="small" disabled={busy}>撤销</Button>
         </Popconfirm>}
       </div>)}

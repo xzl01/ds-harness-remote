@@ -194,17 +194,29 @@ describe('self-hosted account administration', () => {
   const email = 'member@example.com'
   const initial = 'initial-member-secret'
   const login = (password = initial) => request('/auth/login', 'POST', { email, password })
-  const update = (change: object) => request('/admin/accounts', 'PATCH', { email, ...change }, accountToken)
+  const update = (change: object) => request('/admin/accounts', 'PATCH', { email, currentPassword: password, ...change }, accountToken)
   async function createMember() {
-    const result = await request('/admin/accounts', 'POST', { email: email.toUpperCase(), password: initial }, accountToken)
+    const result = await request('/admin/accounts', 'POST', { email: email.toUpperCase(), password: initial, currentPassword: password }, accountToken)
     expect(result.status).toBe(201)
     const session = await login()
     expect(session.data).toMatchObject({ account: email, isAdmin: false })
     return session.data.token as string
   }
 
+  it('rejects template credentials and requires the acting administrator password on every write', async () => {
+    for (const bad of ['replace-with-a-long-random-password', '            ']) {
+      expect(() => createRemoteServer({ account, password: bad, dataFile: join(dir, 'unused'), publicUrl: base })).toThrow(/DSH_SERVER_PASSWORD/)
+    }
+    await createMember()
+    expect((await request('/admin/roles', 'PATCH', { email, admin: true }, accountToken)).status).toBe(400)
+    expect((await update({ disabled: true, currentPassword: initial })).status).toBe(403)
+    expect((await login()).data.isAdmin).toBe(false)
+    expect((await update({ password: 'replace-with-a-long-random-password' })).status).toBe(400)
+  })
+
   it('keeps Gateway credentials account-scoped, rotates and revokes them durably', async () => {
-    const personal = (who: string, action: string) => request('/account/relay', 'POST', { action }, who)
+    const personal = (who: string, action: string, currentPassword = who === accountToken ? password : initial) =>
+      request('/account/relay', 'POST', { action, currentPassword }, who)
     expect((await personal(accountToken, 'issue')).status).toBe(404)
     const key = 'aa'.repeat(32)
     const socket = join(dir, 'gw.sock')
@@ -217,9 +229,11 @@ describe('self-hosted account administration', () => {
     const member = await createMember()
     expect((await personal('', 'issue')).status).toBe(401)
     expect((await personal((await device('host', member)).accessToken, 'issue')).status).toBe(401)
-    expect((await request('/account/relay', 'POST', { action: 'issue', email: account }, member)).status).toBe(400)
+    expect((await request('/account/relay', 'POST', { action: 'issue', email: account, currentPassword: initial }, member)).status).toBe(400)
     const owner = (await personal(accountToken, 'issue')).data
+    expect((await personal(member, 'issue', password)).status).toBe(403)
     const first = (await personal(member, 'issue')).data
+    expect((await personal(member, 'show', password)).status).toBe(403)
     expect(first.url).toMatch(/^http:\/\/localhost:8080\/relay\/[a-f0-9-]{36}$/)
     expect(first.token).toHaveLength(43)
     expect(first.url).not.toBe(owner.url)
@@ -243,7 +257,7 @@ describe('self-hosted account administration', () => {
     const next = (await personal(current, 'issue')).data
     expect(next.token).not.toBe(first.token)
     expect(next.url).not.toBe(first.url)
-    expect((await request('/account/relay', 'DELETE', undefined, current)).status).toBe(200)
+    expect((await request('/account/relay', 'DELETE', { currentPassword: initial }, current)).status).toBe(200)
     expect((await personal(current, 'show')).status).toBe(404)
     await personal(current, 'issue')
     await update({ disabled: true })
@@ -254,14 +268,14 @@ describe('self-hosted account administration', () => {
     await personal(enabled, 'issue')
     await update({ password: 'another-new-secret' })
     await restart()
-    expect((await personal((await login('another-new-secret')).data.token, 'show')).status).toBe(404)
+    expect((await personal((await login('another-new-secret')).data.token, 'show', 'another-new-secret')).status).toBe(404)
     expect((await personal(accountToken, 'show')).data).toEqual(owner)
   })
 
   it('delegates user administration only after a fresh login and keeps other administrators protected', async () => {
     const previous = await createMember()
     const role = (actor: string, admin: boolean, target = email) =>
-      request('/admin/roles', 'PATCH', { email: target, admin }, actor)
+      request('/admin/roles', 'PATCH', { email: target, admin, currentPassword: password }, actor)
     expect((await role(previous, true)).status).toBe(403)
     expect((await role(accountToken, false, account)).status).toBe(403)
     expect((await role(accountToken, true)).status).toBe(200)
@@ -272,8 +286,8 @@ describe('self-hosted account administration', () => {
     const admin = (await login()).data
     expect(admin).toMatchObject({ isAdmin: true, isOwner: false })
     const peer = 'peer@example.org'
-    const manage = (change: object) => request('/admin/accounts', 'PATCH', { email: peer, ...change }, admin.token)
-    expect((await request('/admin/accounts', 'POST', { email: peer, password }, admin.token)).status).toBe(201)
+    const manage = (change: object) => request('/admin/accounts', 'PATCH', { email: peer, currentPassword: initial, ...change }, admin.token)
+    expect((await request('/admin/accounts', 'POST', { email: peer, password, currentPassword: initial }, admin.token)).status).toBe(201)
     expect((await manage({ disabled: true })).status).toBe(200)
     expect((await role(accountToken, true, peer)).status).toBe(409)
     expect((await manage({ disabled: false })).status).toBe(200)
@@ -283,10 +297,10 @@ describe('self-hosted account administration', () => {
     expect((await role(accountToken, true, peer)).status).toBe(200)
     expect((await manage({ password: 'changed-password' })).status).toBe(403)
     expect((await manage({ disabled: true })).status).toBe(403)
-    expect((await request('/admin/devices/' + host.deviceId, 'DELETE', undefined, admin.token)).status).toBe(403)
+    expect((await request('/admin/devices/' + host.deviceId, 'DELETE', { currentPassword: initial }, admin.token)).status).toBe(403)
     expect((await request('/account/devices', 'GET', undefined, admin.token)).data.items).toEqual([])
     expect((await role(accountToken, false, peer)).status).toBe(200)
-    expect((await request('/admin/devices/' + host.deviceId, 'DELETE', undefined, admin.token)).status).toBe(200)
+    expect((await request('/admin/devices/' + host.deviceId, 'DELETE', { currentPassword: initial }, admin.token)).status).toBe(200)
     expect((await role(accountToken, false)).status).toBe(200)
     expect((await request('/admin/accounts', 'GET', undefined, admin.token)).status).toBe(401)
     expect((await request('/admin/accounts', 'GET', undefined, (await login()).data.token)).status).toBe(403)
@@ -302,7 +316,7 @@ describe('self-hosted account administration', () => {
     expect((await request('/admin/accounts', 'POST', { email: 'a@b.org', password }, member)).status).toBe(403)
     expect((await request('/admin/accounts', 'PATCH', { email, disabled: true }, member)).status).toBe(403)
     expect((await request('/admin/devices/' + d.deviceId, 'DELETE', undefined, member)).status).toBe(403)
-    expect((await request('/admin/accounts', 'POST', { email, password }, accountToken)).status).toBe(409)
+    expect((await request('/admin/accounts', 'POST', { email, password, currentPassword: password }, accountToken)).status).toBe(409)
     expect((await update({ email: account, disabled: true })).status).toBe(403)
     expect((await update({ password: 'short' })).status).toBe(400)
     expect((await update({ isAdmin: true })).status).toBe(400)
@@ -310,7 +324,7 @@ describe('self-hosted account administration', () => {
     expect(list.data.items[1]).toEqual({ account: email, disabled: false, isAdmin: false,
       devices: [{ deviceId: d.deviceId, role: 'host', platform: d.platform, name: d.name, lastSeenAt: 0, online: false }] })
     expect(readFileSync(join(dir, 'state.json'), 'utf8')).not.toContain(initial)
-    expect((await request('/admin/devices/' + d.deviceId, 'DELETE', undefined, accountToken)).status).toBe(200)
+    expect((await request('/admin/devices/' + d.deviceId, 'DELETE', { currentPassword: password }, accountToken)).status).toBe(200)
     expect((await request('/me', 'GET', undefined, d.accessToken)).status).toBe(401)
   })
 

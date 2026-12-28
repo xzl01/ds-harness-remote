@@ -88,7 +88,7 @@ node --env-file=.env check-dual.mjs --friends
 
 这套配置从 IP 和端口生成访问地址，覆盖单服务的监听端口和 `DSH_SERVER_PUBLIC_URL`。默认地址是 `https://203.0.113.10`，其他端口需加上端口号。自检需 Node.js 22.4+，校验证书、Remote 和中继控制通道。需要检查个人鉴权时可临时设置 `DSH_GO_PERSONAL_ID`（个人地址最后一段）和 `DSH_GO_PERSONAL_TOKEN`。无需把个人令牌保存在服务器配置中。
 
-**证书续期**由原有证书工具负责。更新挂载目录内的两份文件后执行 `docker compose -f compose.yaml -f compose.friends.yaml restart edge`，再运行自检。重启入口会短暂中断连接。升级源码使用上面两个文件的启动命令，修改挂载的中继脚本或 Caddy 配置后另加 `--force-recreate`。中继使用与下文相同的固定上游版本和本地源码选项。
+**证书续期**由原有证书工具负责。更新挂载目录内的两份文件后执行 `docker compose -f compose.yaml -f compose.friends.yaml restart edge`，再运行自检。重启入口会短暂中断连接。升级源码使用上面两个文件的启动命令，修改 Caddy 配置后另加 `--force-recreate`。中继使用与下文相同的固定上游版本和本地源码选项。
 
 ### 使用 GitHub Actions 镜像
 
@@ -102,12 +102,20 @@ docker compose -f compose.yaml -f compose.friends.yaml -f compose.images.yaml up
 node --env-file=.env check-dual.mjs --friends
 ```
 
-部署包的 `.env.example` 已固定对应的 `DSH_IMAGE_TAG=sha-<完整提交号>`。未配置时使用 `latest`。更新时两个镜像应使用相同版本。以后操作服务时保留全部三个 `-f` 参数，包括证书更新后的 `restart edge`。构建支持 Linux AMD64 和 ARM64。工作流在 main 相关源码变动或手动触发时运行，校验两种架构的清单并在 AMD64 上运行 HTTPS 检查后才更新 `latest`。
+部署包的 `.env.example` 已固定对应的 `DSH_IMAGE_TAG=sha-<完整提交号>`。更新时保留原有密码、IP、证书目录及中继主密钥，只从同一个新部署包复制 `DSH_IMAGE_TAG`、`DSH_SERVER_DIGEST`、`DSH_GATEWAY_DIGEST` 三行到原有 `.env`，替换旧值。摘要以 `@sha256:` 开头。未指定标签时拒绝启动。以后操作服务时保留全部三个 `-f` 参数，包括证书更新后的 `restart edge`。构建支持 Linux AMD64 和 ARM64。工作流在 main 相关源码变动或手动触发时运行，校验两种架构的清单并在 AMD64 上运行 HTTPS 检查后才更新 `latest`。
+
+### 安全升级
+
+- 先备份数据卷和原配置。必须替换旧示例密码，新密码去掉首尾空白后至少 12 位。服务端会拒绝旧示例值。部署者若更换密码，需要重新授权自己的设备。
+- 网页创建账号、重置密码、启停账号、调整权限、管理员撤销设备及个人中继操作都要再次输入**自己的当前密码**。这是逐次密码确认，不提供独立第二因子。默认日志级别下可用 `docker compose logs server | grep security_audit` 查看审计事件。日志用 SHA-256 标识操作者和目标，记录动作与时间，不记录密码和中继令牌。请将日志送往独立保存位置，云端管理员可改动本机记录。
+- 发布工作流扫描 server、gateway-relay、Caddy 的 AMD64 和 ARM64 镜像。存在已提供修复版本的高危或严重问题时停止推广。Actions 的 `image-security-*` 包含 Trivy 报告和 CycloneDX 清单。
+- **使用 Remote 插件时还须更新家庭主机上的插件**。仅更新云端容器无法改变现有主机的信任策略。保留原来已经固定的设备公钥，升级前请核对设备并撤销不认识的设备。新装插件不预填站点，已有安装请核对地址。远程终端默认关闭，确需终端时在主机手动开启，使用非管理员系统账号运行。CLI 需要显式设置 `DSH_REMOTE_SERVER`。
+- 新手机优先使用插件内的 DSH Go 扫码，在主机核对手机指纹后输入手机显示的确认码。普通账号直连也可以在主机配置 `approvedClientKeys` 数组，或给主机进程设置 `DSH_REMOTE_APPROVED_CLIENT_KEYS`（逗号分隔的完整公钥）后重启。自己的网页设备列表可复制客户端公钥，必须与手机端通过独立渠道核对。只凭中转提供的信息无法防范云端替换身份。预授权仅用于首次固定，移除预授权不会删除已固定的身份，丢失设备时还应撤销设备并清理本地信任。独立 DSH Go 桌面网关沿用原有桌面扫码流程，无需安装插件。
 
 ### 分配权限和连接主机
 
 1. 部署者在 `/app/admin` 给每位朋友创建单独的账号。本人修改初始密码后，部署者点“设为管理员”。朋友重新登录，即可共同管理普通账号和设备。仅部署者能授予或收回管理员权限。管理员不能在后台互相改密码、停用或撤销设备。
-2. **Remote 插件**　在家里的 DeepSeek Harness 启用 Remote 插件并选择 Host。电脑和手机端的 DSH Go 使用同一个人的邮箱和密码登录根地址，再选在线主机。每人只用自己的账号。
+2. **Remote 插件**　在家里的 DeepSeek Harness 启用 Remote 插件并选择 Host。手机端的 DSH Go 登录根地址，在家庭主机完成上述扫码确认或本地预授权，再选在线主机。每人只用自己的账号。
 3. **DSH Go 桌面网关**　登录网页，在“我的设备 → DSH Go 个人中继”创建配置。把完整的 `https://203.0.113.10/relay/<个人编号>` 和令牌填到电脑端“设备 → 自建中继”。用手机扫新配对码，按提示填同一令牌。旧的共享 `/relay` 地址和令牌在此模式下不可用。不要分发主密钥或共用配对码。
 4. 关闭手机 Wi-Fi，用移动网络验证各自的主机。测试时两人各开一个会话，撤销其中一人的个人中继，确认另一人仍可继续。每个账号独立管理主机注册、连接票据和并发流数。默认 32 条并发流，取值 1–1024，仅作用于桌面网关，不限制带宽。
 

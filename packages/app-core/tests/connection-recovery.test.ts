@@ -8,7 +8,7 @@ type RecoveryState = ReturnType<ConstructorParameters<typeof ForegroundConnectio
 let state: RecoveryState
 let recovery: ForegroundConnectionRecovery
 let reconnect: ReturnType<typeof vi.fn<(options: { forceRelay?: boolean }) => Promise<boolean>>>
-let exhausted: ReturnType<typeof vi.fn>
+let exhausted: ReturnType<typeof vi.fn<() => void>>
 
 function prepare() {
   vi.clearAllTimers()

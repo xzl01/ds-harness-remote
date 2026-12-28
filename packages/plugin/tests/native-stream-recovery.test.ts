@@ -86,7 +86,7 @@ describe('native metadata subscription recovery', () => {
   it.each(['describe', 'open'] as const)('releases an interrupted %s on caller cancellation without reopening it', async phase => {
     const f = carrier()
     const lifetime = new AbortController()
-    const original = f.client.rpc.bind(f.client)
+    const original = vi.mocked(f.client.rpc).getMockImplementation()!
     let rejectPending!: (error: Error) => void
     vi.spyOn(f.client, 'rpc').mockImplementation((method, params, signal) => {
       if (method === `harness.${phase === 'describe' ? 'transport.describe' : 'remote.stream.open'}`) {

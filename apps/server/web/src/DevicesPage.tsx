@@ -79,6 +79,8 @@ function DevicesPage({ account, onSignedOut }: PageProps) {
     },
     { title: '状态', dataIndex: 'online', key: 'online', render: (online: boolean) => online ? <Tag color="green">在线</Tag> : <Tag>离线</Tag> },
     { title: '角色', dataIndex: 'role', key: 'role', render: (role: string) => role === 'host' ? 'Host' : '客户端' },
+    { title: '客户端公钥', key: 'key', render: (_, d) => d.role === 'client' && d.identityKey
+      ? <Text copyable={{ text: d.identityKey }} title={d.identityKey} code>{d.identityKey.slice(0, 10)}…</Text> : '—' },
     { title: '系统', dataIndex: 'platform', key: 'platform', render: (platform: string) => ({ darwin: 'macOS', win32: 'Windows', linux: 'Linux', android: 'Android' })[platform] ?? platform },
     { title: '插件版本', dataIndex: 'clientVersion', key: 'clientVersion' },
     { title: 'Harness 版本', dataIndex: 'harnessVersion', key: 'harnessVersion', render: (value?: string) => value || '—' },

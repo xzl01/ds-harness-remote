@@ -116,7 +116,8 @@ export type { GatewayTimingOptions, NormalizedGatewayOptions } from './config.js
 
 const loginSchema = z.object({ email: z.string().min(1).max(254), password: z.string().min(1).max(1024) }).strict()
 const memberEmail = z.string().trim().toLowerCase().pipe(z.email().max(254))
-const newPassword = z.string().min(12).max(1024).refine(value => value.trim().length > 0)
+const newPassword = z.string().min(12).max(1024).refine(value =>
+  value.trim().length >= 12 && value.trim() !== 'replace-with-a-long-random-password')
 const createAccount = z.strictObject({ email: memberEmail, password: newPassword })
 const changeAccount = z.union([createAccount, z.strictObject({ email: memberEmail, disabled: z.boolean() })])
 const publicDir = fileURLToPath(new URL('../dist/public/', import.meta.url))
@@ -199,7 +200,7 @@ export function clientAddress(req: IncomingMessage, trustedProxyIps: ReadonlySet
   return forwarded
 }
 export function createRemoteServer(config: Config) {
-  if (!config.account.trim() || config.password.length < 12) throw new Error('DSH_SERVER_ACCOUNT and DSH_SERVER_PASSWORD (at least 12 characters) are required.')
+  if (!config.account.trim() || !newPassword.safeParse(config.password).success) throw new Error('DSH_SERVER_ACCOUNT and DSH_SERVER_PASSWORD (at least 12 characters) are required.')
   const url = new URL(config.publicUrl)
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.pathname !== '/' || url.search || url.hash) throw new Error('DSH_SERVER_PUBLIC_URL must be an HTTP(S) origin.')
   const trustedProxyIps = normalizeTrustedProxyIps(config.trustedProxyIps)
@@ -268,6 +269,27 @@ export function createRemoteServer(config: Config) {
     })
   })
   const logger = new Logger('server', config.logLevel ?? 'info')
+  // Allowlist event fields. Never log raw request bodies, device IDs or account names.
+  function audit(action: string, actor: string, target = actor) {
+    logger.info('security_audit', { action, actorHash: hash(actor), targetHash: hash(target) })
+  }
+  async function confirmed(req: IncomingMessage, client: string, actor: string) {
+    const { currentPassword, ...payload } = z.looseObject({
+      currentPassword: z.string().min(1).max(1024),
+    }).parse(await body(req))
+    rate(`login:${client}`, 20)
+    rate(`confirm:${actor}`, 15)
+    try {
+      await store.login(actor, currentPassword)
+    } catch (error) {
+      if (!(error instanceof ApiError) || error.code !== 'AUTH_INVALID') throw error
+      audit('reauth.denied', actor)
+      throw new ApiError('REAUTH_FAILED', 403)
+    }
+    // A concurrent logout, suspension or role change invalidates this session.
+    if (accountAuth(req) !== actor) throw new ApiError('ACCOUNT_AUTH_REQUIRED', 401)
+    return payload
+  }
   store.onPersistError = error => logger.error('store_save_failed', redactPersistError(error))
   const attentionWebhook = attentionWebhookUrl
     ? new AttentionWebhookDispatcher(attentionWebhookUrl, {
@@ -449,20 +471,25 @@ export function createRemoteServer(config: Config) {
       }).parse(await body(req))
       await store.login(account, currentPassword)
       await store.updateUser(account, { password }, () => accountAuth(req))
+      audit('password.change', account)
       res.setHeader('Set-Cookie', cookie('', 0))
       json(res, 200, { status: 'ok' }); return
     }
     if (relay && path === '/api/v1/account/relay' && (method === 'POST' || method === 'DELETE')) {
       const account = accountAuth(req)
       rate(`relay:${account}`, 10)
+      const input = await confirmed(req, client, account)
       if (method === 'DELETE') {
+        z.strictObject({}).parse(input)
         await store.configureRelay(account, false, () => accountAuth(req))
+        audit('relay.revoke', account)
         json(res, 200, { enabled: false }); return
       }
-      const { action } = z.strictObject({ action: z.enum(['issue', 'show']) }).parse(await body(req))
+      const { action } = z.strictObject({ action: z.enum(['issue', 'show']) }).parse(input)
       if (action === 'issue') await store.configureRelay(account, true, () => accountAuth(req))
       const route = store.relayRoutes().find(r => r.account === account)
       if (!route) throw new ApiError('RELAY_NOT_CONFIGURED', 404)
+      audit('relay.' + action, account)
       json(res, 200, { url: `${url.origin}/relay/${route.id}`, token: relay.token(route.id) }); return
     }
     if (method === 'PATCH' && path === '/api/v1/admin/roles') {
@@ -470,11 +497,13 @@ export function createRemoteServer(config: Config) {
         if (accountAuth(req) !== store.account) throw new ApiError('OWNER_REQUIRED', 403)
       }
       authorize()
-      const { email, admin } = z.strictObject({ email: memberEmail, admin: z.boolean() }).parse(await body(req))
+      const { email, admin } = z.strictObject({ email: memberEmail, admin: z.boolean() }).parse(await confirmed(req, client, store.account))
       await store.setAdmin(email, admin, authorize)
+      audit(admin ? 'role.grant' : 'role.revoke', store.account, email)
       json(res, 200, { status: 'ok' }); return
     }
     if (path === '/api/v1/admin/accounts') {
+      const actor = accountAuth(req)
       const authorize = () => adminAuth(req)
       authorize()
       if (method === 'GET') {
@@ -484,20 +513,25 @@ export function createRemoteServer(config: Config) {
         json(res, 200, { items }); return
       }
       if (method === 'POST') {
-        const { email, password } = createAccount.parse(await body(req))
+        const { email, password } = createAccount.parse(await confirmed(req, client, actor))
         await store.createUser(email, password, authorize)
+        audit('account.create', actor, email)
         json(res, 201, { status: 'created' }); return
       }
       if (method === 'PATCH') {
-        const { email, ...change } = changeAccount.parse(await body(req))
+        const { email, ...change } = changeAccount.parse(await confirmed(req, client, actor))
         await store.updateUser(email, change, () => { authorize(); protectAdmin(email) })
+        audit('password' in change ? 'password.reset' : change.disabled ? 'account.disable' : 'account.enable', actor, email)
         json(res, 200, { status: 'ok' }); return
       }
     }
     const adminDevice = /^\/api\/v1\/admin\/devices\/([^/]+)$/.exec(path)
     if (method === 'DELETE' && adminDevice) {
       adminAuth(req)
+      const actor = accountAuth(req)
+      z.strictObject({}).parse(await confirmed(req, client, actor))
       await store.revoke(adminDevice[1]!, { authorize: () => adminAuth(req), authorizeTarget: protectAdmin, includeDisabled: true })
+      audit('device.revoke', actor, adminDevice[1]!)
       json(res, 200, { status: 'revoked' }); return
     }
     if (method === 'GET' && path === '/api/v1/account/devices') {

@@ -202,8 +202,8 @@ export function createRemotePluginOptions(React: ClientReact, portal?: PortalRen
     const applyView = (view: PluginSettingsView, updateAssociations = true): void => {
       setError(current => current instanceof ControlRouteUnavailableError ? undefined : current)
       setSettingsView(view)
-      if (!serverDraftEdited.current) setServerUrl(view.config.serverUrl ?? 'https://dsh.r2049.cn')
-      setTerminalEnabled(view.config.terminal?.enabled ?? true)
+      if (!serverDraftEdited.current) setServerUrl(view.config.serverUrl ?? '')
+      setTerminalEnabled(view.config.terminal?.enabled ?? false)
       setDebugLogging(view.config.logLevel === 'debug')
       const nextRemoteToolsEnabled = view.config.remoteTools?.enabled !== false
       setRemoteToolsEnabled(nextRemoteToolsEnabled)
@@ -478,7 +478,7 @@ export function createRemotePluginOptions(React: ClientReact, portal?: PortalRen
       try {
         const result = await props.control<PluginConfigureResult>('settings.configure', {
           role: 'client',
-          serverUrl: serverUrl.trim() || 'https://dsh.r2049.cn',
+          serverUrl: serverUrl.trim(),
           email: loginEmail.trim(),
           password: loginPassword,
           verification: verification.verification,
@@ -1559,7 +1559,7 @@ export function createRemotePluginOptions(React: ClientReact, portal?: PortalRen
       ),
               React.createElement('div', { className: 'dshRemoteServiceAddress' },
                 React.createElement('span', null, t('currentServiceAddress')),
-                editingServer
+                editingServer || !savedServerUrl
                   ? React.createElement('form', {
                     className: 'dshRemoteLoginServer',
                     onSubmit: (event: Event) => { event.preventDefault(); void saveLoginServer() },
@@ -1581,14 +1581,10 @@ export function createRemotePluginOptions(React: ClientReact, portal?: PortalRen
                         type: 'button', disabled: busy || savingServer || !writable,
                         onClick: () => {
                           serverDraftEdited.current = false
-                          setServerUrl(savedServerUrl ?? 'https://dsh.r2049.cn')
+                          setServerUrl(savedServerUrl ?? '')
                           setEditingServer(false)
                         },
-                      }, t('cancelServiceAddressEdit')),
-                      React.createElement('button', {
-                        type: 'button', disabled: busy || savingServer || !writable,
-                        onClick: () => { serverDraftEdited.current = true; setServerUrl('https://dsh.r2049.cn'); void saveLoginServer('https://dsh.r2049.cn') },
-                      }, t('restoreDefaultServiceAddress'))))
+                      }, t('cancelServiceAddressEdit'))))
                   : React.createElement(React.Fragment, null,
                     React.createElement('a', {
                       href: savedServerUrl ?? serverUrl, title: savedServerUrl ?? serverUrl, target: '_blank', rel: 'noreferrer',

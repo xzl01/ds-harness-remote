@@ -8,4 +8,5 @@
       config:
         enabled: true
         role: host
-        serverUrl: https://dsh.r2049.cn
+        terminal:
+          enabled: false

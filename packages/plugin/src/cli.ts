@@ -1,7 +1,7 @@
 import { stat } from 'node:fs/promises'
 import { hostname } from 'node:os'
 import { join } from 'node:path'
-import { DEFAULT_REMOTE_SERVER_URL, normalizeServerUrl } from './config.js'
+import { normalizeServerUrl } from './config.js'
 import {
   IdentityInvalidError,
   IdentityStore,
@@ -487,7 +487,8 @@ async function hostContext(runtime: CliRuntime): Promise<{
 }
 
 function selectedServer(env: NodeJS.ProcessEnv): string {
-  return normalizeServerUrl(env.DSH_REMOTE_SERVER ?? DEFAULT_REMOTE_SERVER_URL)
+  if (!env.DSH_REMOTE_SERVER) throw new CliUsageError('Set DSH_REMOTE_SERVER to your self-hosted Server origin first.')
+  return normalizeServerUrl(env.DSH_REMOTE_SERVER)
 }
 
 function resolveDependencies(input: RemoteCliDependencies): CliRuntime {
@@ -687,7 +688,7 @@ function helpText(): string {
     '',
     'login uses an available QR provider (preferring Zhihu). Use login list to see available providers.',
     'reauthorize renews credentials for the existing Host identity only; --email uses password sign-in, --qr uses an OAuth QR provider.',
-    `Set DSH_REMOTE_SERVER to select the Server (default ${DEFAULT_REMOTE_SERVER_URL}).`,
+    `Set DSH_REMOTE_SERVER to select your self-hosted Server (required).`,
     'Host configuration is not exposed by this CLI yet. Restart the Harness instance after login or logout.',
     '',
   ].join('\n')

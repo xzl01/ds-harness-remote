@@ -758,7 +758,7 @@ export class PluginControlRuntime {
     const next = resolveConfig({ ...current,
       logLevel: value.debugLogging === undefined ? current.logLevel : value.debugLogging ? 'debug' : 'info',
       hive: { enabled: value.hiveEnabled ?? current.hive?.enabled ?? false },
-      terminal: { enabled: value.terminalEnabled === undefined ? (current.terminal?.enabled ?? true) : value.terminalEnabled },
+      terminal: { enabled: value.terminalEnabled === undefined ? (current.terminal?.enabled ?? false) : value.terminalEnabled },
       remoteTools: { enabled: value.remoteToolsEnabled === undefined ? (current.remoteTools?.enabled ?? true) : value.remoteToolsEnabled },
       loopback: { ports: value.ports === undefined ? (current.loopback?.ports ?? []) : value.ports },
     })

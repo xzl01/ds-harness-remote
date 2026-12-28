@@ -1,5 +1,6 @@
 import { runScenarios } from '../../../scripts/test-scenarios.mjs'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi, type Mock } from 'vitest'
+import type { CodexClientLike } from '../src/codex/virtual-values.js'
 import {
   CodexVirtualHarness,
   discoverCodexVirtualWorkspaces,
@@ -405,7 +406,7 @@ describe('CodexVirtualHarness', () => {
     let released = false
     client.request.mockImplementation(async (method, params, signal) => {
       if (method === 'thread/resume') throw new Error('Old Host does not support restoration')
-      const response = await request(method, params, signal)
+      const response = await request(method, params as Record<string, unknown>, signal)
       if (method !== 'dsh/sessionHistory') return response
       return released ? { ...response, permissionPreset: null, lastConfirmedPermissionPreset: 'danger-full-access' }
         : { ...response, permissionPreset: 'danger-full-access' }
@@ -434,7 +435,7 @@ describe('CodexVirtualHarness', () => {
       if (method === 'thread/resume' && (params as Record<string, unknown>).restoreLastConfirmed) {
         return { thread: { id: 'thr_1' }, approvalPolicy: 'never', sandbox: { type: 'dangerFullAccess' } }
       }
-      const response = await request(method, params, signal)
+      const response = await request(method, params as Record<string, unknown>, signal)
       return method === 'dsh/sessionHistory'
         ? { ...response, permissionPreset: null, lastConfirmedPermissionPreset: 'danger-full-access' }
         : response
@@ -476,7 +477,7 @@ describe('CodexVirtualHarness', () => {
       const client = fakeCodex()
       const request = client.request.getMockImplementation()!
       client.request.mockImplementation(async (method: string, params: unknown, signal?: AbortSignal) => {
-        const response = await request(method, params, signal)
+        const response = await request(method, params as Record<string, unknown>, signal)
         return method === 'dsh/sessionHistory' ? { ...response, permissionPreset: 'danger-full-access' } : response
       })
       const target = new CodexVirtualHarness(client, { deviceId: 'host-1', name: 'Host' })
@@ -1323,7 +1324,7 @@ describe('CodexVirtualHarness', () => {
     const client = fakeCodex()
     const request = client.request.getMockImplementation()!
     client.request.mockImplementation(async (method, params, signal) => {
-      if (method === 'thread/resume' && !('permissionPreset' in params)) {
+      if (method === 'thread/resume' && params && !('permissionPreset' in params)) {
         return { thread: codexThread('thr_1', '/workspace/repo', 'Thread'), approvalPolicy: 'on-request', sandbox: 'workspace-write' }
       }
       return request(method, params, signal)
@@ -2770,9 +2771,9 @@ interface FakeCodexOptions {
 }
 
 function fakeCodex(extraThreads: Array<Record<string, unknown>> = [], options: FakeCodexOptions = {}): {
-  request: ReturnType<typeof vi.fn>
-  subscribe: ReturnType<typeof vi.fn>
-  respond: ReturnType<typeof vi.fn>
+  request: Mock<(method: string, params?: Record<string, unknown>, signal?: AbortSignal) => Promise<any>>
+  subscribe: Mock<CodexClientLike['subscribe']>
+  respond: Mock<CodexClientLike['respond']>
   emit(threadId: string, frame: { method: string; params: unknown }): void
   closeStream(threadId: string, reason: 'cancelled' | 'completed' | 'failed' | 'peer-disconnected'): void
 } {
