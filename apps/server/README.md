@@ -55,6 +55,38 @@ DSH_REMOTE_SERVER=https://remote.example.com \
 
 The command renews credentials for the existing Host identity and preserves its device name and version information. Hosts waiting for credentials with automatic reconnect enabled resume after renewal. Otherwise start or restart Harness. See [the Host plugin integration guide](../../docs/plugin-integration.md#55-已有设备的重新授权不新建登记) for details.
 
+## DSH Go dual deployment
+
+Both desktop paths can share a domain. For the Remote plugin alone, use the regular Docker deployment below.
+
+| Desktop | DSH Go on the phone | Address and credentials |
+| --- | --- | --- |
+| DeepSeek Harness with the Remote plugin in Host mode | Choose a self-hosted server, sign in by email and select the online Host | Use `https://remote.example.com` and the same local account on both devices |
+| DSH Go desktop with self-hosted relay enabled under Devices | Scan a fresh desktop pairing code and enter the relay token when prompted | Configure `https://remote.example.com/relay` and a separate `DSH_GO_RELAY_TOKEN` on the desktop |
+
+The overlay keeps the same published port and `server-data` volume. Back up existing data and configuration. When switching from the single service, run `docker compose down` in its original directory first, keeping the volume.
+
+```bash
+cd apps/server
+umask 077
+cp -n .env.example .env
+# Edit .env to set the admin email, strong password and DSH_SERVER_PUBLIC_URL (e.g. https://remote.example.com)
+# Generate a separate token once
+grep -q '^DSH_GO_RELAY_TOKEN=.' .env || printf '\nDSH_GO_RELAY_TOKEN=%s\n' "$(openssl rand -hex 32)" >> .env
+docker compose -f compose.yaml -f compose.dual.yaml up -d --build --wait
+# Node.js 22.4+ after configuring the HTTPS proxy
+node --env-file=.env check-dual.mjs
+```
+
+- Forward the entire HTTPS site to the default `127.0.0.1:8080`, preserving Host, Origin, paths including `/relay`, queries and WebSocket upgrades. Use a trusted certificate and a domain reachable from the phone. Internal Caddy serves HTTP and Remote listens on container loopback.
+- Dual mode overrides `DSH_SERVER_TRUSTED_PROXY_IPS`. For per-client rate limits, set `DSH_GO_TRUSTED_PROXIES` to space-separated outer proxy IPs as seen by Caddy. The outer proxy must overwrite `X-Forwarded-For` with the client IP. Trust only controlled peers and block direct access. With the loopback-only default, users behind a proxy may share a rate limit.
+- The check uses `DSH_SERVER_PUBLIC_URL` and sends the token only over HTTPS or loopback HTTP. It checks both health endpoints, Remote discovery, WebSocket upgrades and relay authentication. For phone acceptance, turn off Wi-Fi and open a remote session on each path to rule out LAN fallback.
+- Manage Gateway pairings on the desktop. Disabling a Remote account or revoking a Remote device leaves Gateway pairings intact. Devices using the relay share a token independent of passwords and pairing codes. Protect `.env` and keep tokens out of URLs. After rotation recreate the relay and update each device.
+- The relay shares the STUN list. Optional `DSH_GO_TURN_URLS` and `DSH_GO_TURN_SECRET` support coturn REST only. Leave both empty for WebSocket relay without TURN.
+- Always use both `-f` arguments for dual mode, including updates, recreations and shutdown. Repeat the full start command for updates. Run `docker compose -f compose.yaml -f compose.dual.yaml down` without `-v` before switching back to the single-service commands below.
+
+Compose builds the pinned [DSH Go Gateway Relay](https://github.com/ccch1mneyyy/dsh-go/tree/8d197d8a9f0f77bdcaf953cc5c05e514425a1032/services/gateway-relay) separately (AGPL-3.0). If Docker cannot reach GitHub, check out the linked revision locally and set `DSH_GO_RELAY_CONTEXT=/path/to/dsh-go/services/gateway-relay` in `.env`. Neither path requires a membership, Zhihu or OAuth.
+
 ## Docker deployment
 
 Build this checkout for multi-account support. The upstream prebuilt image does not include this administration interface.

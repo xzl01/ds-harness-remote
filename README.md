@@ -95,6 +95,8 @@ Keep conversations connected across multiple workspaces at once, and use **Bot m
 
 ## DSH Go — DeepSeek Harness in your pocket: run it locally on your phone or control your computer remotely.
 
+[Self-host both DSH Go connection paths](apps/server/README.md#dsh-go-dual-deployment)
+
 [ccch1mneyyy/dsh-go](https://github.com/ccch1mneyyy/dsh-go) has built-in support for the ds-harness-remote protocol. You can run DeepSeek Harness locally on your phone or connect to your computer remotely.
 
 After installing the ds-harness-remote plugin in DSH Go on your phone, you can also connect to the phone’s DSH from your computer or the web and use Mobile Use seamlessly.

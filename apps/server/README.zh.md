@@ -60,6 +60,38 @@ DSH_REMOTE_SERVER=https://remote.example.com \
 命令只为已有 Host 身份更新凭据，保留设备名称和版本信息。已启用自动重连、正在等待凭据的 Host 会在成功后恢复上线，其他情况请启动或重启 Harness 实例。详见
 [Host 插件接入指南](../../docs/plugin-integration.md#55-已有设备的重新授权不新建登记)。
 
+## DSH Go 双入口部署
+
+同一域名可同时连接两种桌面端。只用 Remote 插件时，按下文普通 Docker 部署即可。
+
+| 电脑端 | 手机端 DSH Go | 地址与凭据 |
+| --- | --- | --- |
+| DeepSeek Harness 安装并启用 Remote 插件，选择 Host | 选择自建服务端，使用邮箱登录，选择在线 Host | 两端填写 `https://remote.example.com`，使用同一个后台账号 |
+| DSH Go 桌面端，在“设备”中配置并开启“自建中继” | 扫描电脑新生成的配对码，提示时输入中继令牌 | 桌面端填写 `https://remote.example.com/relay` 和独立的 `DSH_GO_RELAY_TOKEN` |
+
+双入口沿用原有的 `server-data` 卷和宿主机端口。先备份已有配置和数据。由单入口切换时，先在原目录执行 `docker compose down`，保留数据卷。
+
+```bash
+cd apps/server
+umask 077
+cp -n .env.example .env
+# 设置管理员邮箱、强密码和 DSH_SERVER_PUBLIC_URL，例如 https://remote.example.com
+# 仅在没有中继令牌时生成一次
+grep -q '^DSH_GO_RELAY_TOKEN=.' .env || printf '\nDSH_GO_RELAY_TOKEN=%s\n' "$(openssl rand -hex 32)" >> .env
+docker compose -f compose.yaml -f compose.dual.yaml up -d --build --wait
+# Node.js 22.4+，在公网反代配置好之后运行
+node --env-file=.env check-dual.mjs
+```
+
+- 外层 HTTPS 反代将整个域名转到默认的 `127.0.0.1:8080`，保留 Host、Origin、路径、查询参数和 WebSocket 升级，勿去掉 `/relay`。公网使用可信证书，手机上填写可达域名。双入口内的 Caddy 只提供 HTTP，Remote 仅在容器内回环地址监听。
+- 双入口会覆盖 `DSH_SERVER_TRUSTED_PROXY_IPS`。如需按真实来源 IP 限流，将 `DSH_GO_TRUSTED_PROXIES` 设为 Caddy 实际看到的外层代理 IP（多个用空格分隔），并让外层代理用真实客户端 IP 覆盖 `X-Forwarded-For`。只信任受控代理，避免客户端直连。默认仅信任回环地址，经过外层代理的用户可能共享限流额度。
+- 自检读取 `DSH_SERVER_PUBLIC_URL`，仅对 HTTPS 或本机回环 HTTP 发送令牌。它检查两套健康接口、Remote 能力发现、WebSocket 和中继鉴权。真机验收时关闭手机 Wi-Fi，再分别打开远程会话，避免局域网直连掩盖中继问题。
+- 网关配对由电脑管理。后台停用账号或撤销 Remote 设备不会取消网关配对。请在桌面端移除对应设备。中继令牌由使用该中继的设备共享，独立于登录密码和配对码。妥善保管 `.env`，禁止把令牌放进 URL。轮换后重新创建中继并更新各端。
+- 中继复用 STUN 列表。可另设 `DSH_GO_TURN_URLS` 和 `DSH_GO_TURN_SECRET`（coturn REST），不支持静态 TURN 用户名和密码。两项留空仍可使用 WebSocket 中继。
+- 双入口的更新、重建和停止都使用两个 `-f` 参数，更新时运行上面的完整启动命令。切回单入口前先执行 `docker compose -f compose.yaml -f compose.dual.yaml down`，不要加 `-v`。下文仅针对单入口的命令请勿混用。
+
+Compose 从固定版本的 [DSH Go Gateway Relay](https://github.com/ccch1mneyyy/dsh-go/tree/8d197d8a9f0f77bdcaf953cc5c05e514425a1032/services/gateway-relay) 独立构建中继（AGPL-3.0），默认构建时从 GitHub 拉取源码。如果 Docker 无法访问 GitHub，可将同一版本的源码放在本机，在 `.env` 里设置 `DSH_GO_RELAY_CONTEXT=/path/to/dsh-go/services/gateway-relay`。双入口不需要会员、知乎或 OAuth。
+
 ## Docker 部署
 
 多账号功能需使用本分支源码构建。上游预构建镜像不包含本分支的管理后台。

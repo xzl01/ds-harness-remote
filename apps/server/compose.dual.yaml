@@ -1,0 +1,44 @@
+# Overlay for compose.yaml. Keep the existing published port and data volume.
+services:
+  server:
+    environment:
+      DSH_SERVER_HOST: 127.0.0.1
+      DSH_SERVER_PORT: "8081"
+      DSH_SERVER_TRUSTED_PROXY_IPS: 127.0.0.1
+
+  edge:
+    image: caddy:2.10.2-alpine
+    # Share loopback so only Caddy can reach the trusted Remote listener.
+    network_mode: service:server
+    depends_on:
+      server:
+        condition: service_started
+        restart: true
+    environment:
+      EDGE_TRUSTED_PROXIES: ${DSH_GO_TRUSTED_PROXIES:-127.0.0.1}
+    volumes:
+      - ./Caddyfile.dual:/etc/caddy/Caddyfile:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+    restart: unless-stopped
+
+  gateway-relay:
+    # Upstream DSH Go service (AGPL-3.0), built separately from Remote.
+    build:
+      context: "${DSH_GO_RELAY_CONTEXT:-https://github.com/ccch1mneyyy/dsh-go.git#8d197d8a9f0f77bdcaf953cc5c05e514425a1032:services/gateway-relay}"
+    environment:
+      BASE_PATH: /relay
+      RELAY_TOKEN: ${DSH_GO_RELAY_TOKEN:?Set a separate DSH_GO_RELAY_TOKEN in .env}
+      STUN_URLS: ${DSH_SERVER_STUN_URLS:-}
+      TURN_URLS: ${DSH_GO_TURN_URLS:-}
+      TURN_SECRET: ${DSH_GO_TURN_SECRET:-}
+      TURN_TTL_SEC: ${DSH_SERVER_TURN_TTL_SECONDS:-300}
+    init: true
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped

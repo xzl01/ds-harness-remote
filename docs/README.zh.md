@@ -95,6 +95,8 @@ DSH 0.2.2 起，npm 安装支持在插件页检查版本和一键更新；热更
 
 ## DSH Go - DeepSeek Harness 装进口袋：手机本机运行，也能遥控你的电脑。
 
+[DSH Go 双入口自部署指南](../apps/server/README.zh.md#dsh-go-双入口部署)
+
 [ccch1mneyyy/dsh-go](https://github.com/ccch1mneyyy/dsh-go)：内置 ds-harness-remote 协议，既可以在手机本机运行 DeepSeek Harness，也可以远程连接电脑。
 
 在手机端DSH Go安装 ds-harness-remote 插件后，电脑端、Web端一样可以远程到手机上的DSH，丝滑使用Mobile Use.
