@@ -1,4 +1,5 @@
 // Node 22.4+. Probe a deployed stack without an account or a paired device.
+import { execFileSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
 import { isIPv4 } from 'node:net'
@@ -62,32 +63,50 @@ console.log('Remote HTTP, discovery and WebSocket OK')
 const health = await get('/relay/healthz')
 if (!health.ok || health.protocol !== 'dsh-go-relay/1') throw new Error('Unexpected Gateway Relay protocol')
 if (friends !== (health.mode === 'personal')) throw new Error('Unexpected relay mode. Check --friends and the Compose overlay.')
-// Only the disposable Actions stack may issue credentials during a smoke test.
-const ci = process.argv.includes('--ci')
-let session
-async function post(path, input) {
-  const response = await fetch(new URL(path, origin), {
-    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10000),
-    headers: { Origin: origin.origin, 'Content-Type': 'application/json',
-      ...(session ? { Authorization: 'Bearer ' + session } : {}) },
-    body: JSON.stringify(input),
-  })
-  if (!response.ok) throw new Error(`${path} returned HTTP ${response.status}`)
-  return response.json()
+async function checkPrivateManagement(session) {
+  for (const [method, path] of [
+    ['GET', '/'], ['GET', '/app/admin'], ['GET', '/app/login'], ['GET', '/app/remote'],
+    ['GET', '/api/v1/admin/accounts'], ['POST', '/api/v1/admin/accounts'],
+    ['PATCH', '/api/v1/admin/roles'], ['DELETE', '/api/v1/admin/devices/check'],
+    ['POST', '/api/v1/account/relay'], ['POST', '/api/v1/account/password'],
+  ]) {
+    const response = await fetch(new URL(path, origin), {
+      method, redirect: 'error', signal: AbortSignal.timeout(10000),
+      headers: session ? { Authorization: 'Bearer ' + session } : {},
+    })
+    await response.body?.cancel()
+    if (response.status !== 404) throw new Error(`${method} ${path} must be private, got HTTP ${response.status}`)
+  }
+  console.log('Public web UI and management APIs blocked')
 }
-if (ci) {
+
+// Only the disposable Actions stack may issue credentials during a smoke test.
+if (process.argv.includes('--ci')) {
   if (!friends || origin.hostname !== '127.0.0.1' || process.env.GITHUB_ACTIONS !== 'true'
+      || process.env.COMPOSE_PROJECT_NAME !== 'dsh-ci'
       || process.env.DSH_SERVER_ACCOUNT !== 'ci@example.test') throw new Error('Expected disposable CI stack')
-  const password = process.env.DSH_SERVER_PASSWORD
-  session = (await post('/api/v1/auth/login', { email: process.env.DSH_SERVER_ACCOUNT, password })).token
-  const issued = await post('/api/v1/account/relay', { action: 'issue', currentPassword: password })
-  const shown = await post('/api/v1/account/relay', { action: 'show', currentPassword: password })
+  const response = await fetch(new URL('/api/v1/auth/login', origin), {
+    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10000),
+    headers: { Origin: origin.origin, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: process.env.DSH_SERVER_ACCOUNT, password: process.env.DSH_SERVER_PASSWORD }),
+  })
+  if (!response.ok || response.headers.has('set-cookie')) throw new Error('Expected bearer-only login')
+  const { token: session } = await response.json()
+  if (!session) throw new Error('Missing account token')
+  await checkPrivateManagement(session)
+  const cli = action => JSON.parse(execFileSync('bash', ['dshctl', 'relay', action], {
+    cwd: new URL('.', import.meta.url), encoding: 'utf8', timeout: 30000,
+  }))
+  const issued = cli('create')
+  const shown = cli('show')
   if (issued.token !== shown.token || issued.url !== shown.url || !issued.url.startsWith(origin.origin + '/relay/')) {
     throw new Error('Personal relay configuration mismatch')
   }
   id = issued.url.split('/').at(-1)
   token = issued.token
   if (!/^[a-f0-9-]{36}$/.test(id) || !token) throw new Error('Missing CI relay credentials')
+} else if (friends) {
+  await checkPrivateManagement()
 }
 if (friends && !id) {
   console.log('Personal Gateway Relay control channel OK. No individual credentials supplied, skipping personal dial.')

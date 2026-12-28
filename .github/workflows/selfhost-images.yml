@@ -166,7 +166,8 @@ jobs:
           openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=127.0.0.1 \
             -addext 'subjectAltName=IP:127.0.0.1' -keyout "$DSH_TLS_DIR/privkey.pem" \
             -out "$DSH_TLS_DIR/fullchain.pem" 2>/dev/null
-          compose=(docker compose -p dsh-ci -f compose.yaml -f compose.friends.yaml -f compose.images.yaml)
+          export COMPOSE_PROJECT_NAME=dsh-ci COMPOSE_FILE=compose.yaml:compose.friends.yaml:compose.images.yaml
+          compose=(docker compose)
           "${compose[@]}" config --format json | jq -e 'all(.services[]; .build == null)'
           trap '"${compose[@]}" down -v' EXIT
           "${compose[@]}" up -d --no-build --wait --wait-timeout 120
@@ -188,7 +189,7 @@ jobs:
         run: |
           mkdir -p deploy
           cp compose.yaml compose.friends.yaml compose.images.yaml Caddyfile.friends \
-            .env.example check-dual.mjs README.zh.md README.md deploy/
+            .env.example check-dual.mjs dshctl admin-cli.mjs README.zh.md README.md deploy/
           printf '\nDSH_IMAGE_TAG=%s\nDSH_SERVER_DIGEST=%s\nDSH_GATEWAY_DIGEST=%s\nDSH_EDGE_DIGEST=%s\n' \
             "$DSH_IMAGE_TAG" "$DSH_SERVER_DIGEST" "$DSH_GATEWAY_DIGEST" "$DSH_EDGE_DIGEST" >> deploy/.env.example
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

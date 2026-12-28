@@ -4,6 +4,8 @@
 
 This build supports multiple accounts, device administration, WebRTC (LAN / P2P / TURN) and end-to-end encrypted Relay. Deploy it separately from the Host plugin. The Web UI does not include remote conversations.
 
+**Public IP deployments** use [SSH administration](#ssh-administration). The Web UI below applies only to standalone and shared-token dual deployments.
+
 ## Account administration
 
 1. Set the deployment owner in `DSH_SERVER_ACCOUNT` and `DSH_SERVER_PASSWORD`. For an upgrade, stop the server and back up the volume and configuration first. Keep the original account.
@@ -92,11 +94,28 @@ node --env-file=.env check-dual.mjs --friends
 
 Keep all three files for future commands, including `restart edge`. The artifact pins all three images in `.env.example` with `DSH_IMAGE_TAG=sha-<full commit>`. Copy the new bundle's `DSH_IMAGE_TAG`, `DSH_SERVER_DIGEST`, `DSH_GATEWAY_DIGEST` and `DSH_EDGE_DIGEST` together when upgrading. Keep your existing credentials and relay master key. A tag is required. Actions scans both architectures of both services and the rebuilt Caddy edge, saves CycloneDX and Trivy reports and blocks promotion for fixable high or critical findings. The AMD64 HTTPS check verifies a personal DSH Go dial.
 
-Replace the old example password before upgrading. Web administration writes and personal relay operations require the acting user's current password each time. At the default log level, look for `security_audit` in the server logs.
+### SSH administration
 
-- The deployment owner creates separate accounts at `/app/admin`. After users change their initial passwords the owner can grant administration with **设为管理员**. Role changes invalidate Web sessions. Only the owner grants or withdraws roles. Administrators can manage ordinary users and devices. They cannot reset, disable or revoke one another’s accounts or devices through the dashboard.
+The friends edge forwards only native Remote and Gateway requests. Web pages, static assets, administrator APIs, password changes and relay management return 404. Native login still issues bearer tokens. Session cookies are stripped. Keep port 8081 private to the container namespace. Upgrade `Caddyfile.friends`, `dshctl`, `admin-cli.mjs` and `check-dual.mjs` together and restart the edge. Replace the old example password before upgrading.
+
+SSH to the Linux server and use Bash, flock and Docker Compose in the deployment directory. Preserve any custom `COMPOSE_PROJECT_NAME`. By default the CLI uses the owner credentials inside the container. Only trusted operators should have Docker access. Sensitive actions use server-side password checks. Look for `security_audit` in the server logs.
+
+```bash
+chmod 700 dshctl
+./dshctl help
+./dshctl list
+./dshctl relay show
+./dshctl add friend@example.com
+./dshctl --as friend@example.com passwd --yes
+./dshctl --as friend@example.com relay create
+```
+
+Deliver the random initial password securely. Each operator should change their own password before creating a relay. Passwords are read silently from the terminal. Keep credentials out of command arguments, shared logs and chat. Running `relay create` again returns the existing credentials. Use `relay rotate --yes` to replace them.
+
+Use `grant EMAIL` or `demote EMAIL` for application roles. Operators with Docker access can already act as owner. Use `disable EMAIL --yes`, `enable EMAIL`, `reset EMAIL --yes` and `revoke DEVICE_ID --yes` to manage ordinary accounts and devices. Application administrators cannot disable, reset or revoke one another.
+
 - **Remote plugin** users sign in on their home Host and DSH Go phone with the same personal account at the root URL, e.g. `https://203.0.113.10`. Include the port when using a nonstandard port. Update the Host plugin separately. Confirm each new phone via local QR pairing or preapprove independently verified client public keys in the Host's `approvedClientKeys` array. Previously pinned keys are retained. The terminal defaults to off. Standalone DSH Go Gateway pairing is unchanged.
-- **Desktop Gateway** users create personal credentials under **我的设备 → DSH Go 个人中继**. Configure the full `https://203.0.113.10/relay/<id>` address and token under Devices on the desktop. Scan a fresh pairing code with the phone and enter the same token when prompted. Shared `/relay` credentials are disabled here. Never distribute the master key.
+- **Desktop Gateway** users run `./dshctl --as EMAIL relay create` for their own credentials. Omit `--as EMAIL` for the owner. Configure the full `https://203.0.113.10/relay/<id>` address and token under Devices on the desktop. Scan a fresh pairing code with the phone and enter the same token when prompted. Shared `/relay` credentials are disabled here. Never distribute the master key.
 - Test on mobile data with Wi-Fi off. Each account has separate host registrations, tickets and a concurrent stream cap (default 32, range 1–1024). The cap applies to Gateway streams only. It does not limit bandwidth.
 - Revoking a role preserves personal relay access. Disabling an account or changing its password revokes its route. Reissue the configuration after reactivation. Rotation or revocation disconnects that account’s relay streams. Loss of the private control channel closes all streams, with a 12-second heartbeat timeout. LAN and P2P paths can remain active. Remove lost devices on the home computer and revoke their Remote credentials too.
 

@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd -- "$(dirname -- "$0")"
+
+# Only script source and non-secret arguments go into the exec command.
+# Member passwords travel on stdin. The owner password stays in the container.
+read_secret() {
+  local secret
+  if [[ -t 0 ]]; then printf '%s' "$1" >&2; fi
+  IFS= read -rs secret || return 1
+  if [[ -t 0 ]]; then printf '\n' >&2; fi
+  printf '%s\n' "$secret"
+}
+credentials() {
+  if [[ ${1:-} == --as && $# -ge 3 ]]; then
+    read_secret '当前账号密码 > '
+    if [[ $3 == passwd ]]; then
+      read_secret '新密码（至少 12 字符）> '
+      read_secret '重复新密码 > '
+    fi
+  fi
+}
+# Serialize the show/issue pair when multiple operators create a relay.
+# This locks the common deployment directory, not the data volume.
+run_cli() {
+  if [[ ${1:-} == relay && ${2:-} == create || ${3:-} == relay && ${4:-} == create ]]; then
+    exec 9<.
+    flock -w 30 9
+  fi
+  docker compose exec -T server node --input-type=module -e "$(cat admin-cli.mjs)" -- "$@"
+}
+credentials "$@" | run_cli "$@"
