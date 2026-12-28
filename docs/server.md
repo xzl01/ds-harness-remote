@@ -6,12 +6,12 @@
 
 | 范围 | 本仓库 `apps/server` | 独立完整 Server |
 | --- | --- | --- |
-| 账号 | 环境变量配置的单账号 | 多账号及站点支持的授权方式 |
+| 账号 | 环境变量配置管理员，后台创建普通账号 | 多账号及站点支持的授权方式 |
 | 持久化 | JSON 文件 | 由独立仓库维护 |
 | 设备 | 注册、自有角色、刷新、发现和撤销等已实现 API | 完整账号/设备管理与关系授权 |
 | 连接 | Control、Noise 握手转发、可配置 WebRTC signaling/TURN credential、加密 Relay | 同一协议及部署实际启用的可选扩展 |
 | 注意力盲信号 / 唤醒推送 | 仅内存态 `attention.signal.v1` 聚合与可选盲 Webhook（无持久化与 APNs/FCM） | `attention.signal.v1` + `push.wake.v1`（APNs / FCM / iOS Live Activity） |
-| Web | 登录和设备状态页 | Remote Web 会话 UI 与 Admin |
+| Web | 登录、设备状态与账号管理后台 | Remote Web 会话 UI 与 Admin |
 | 可选配对/Relay 恢复 | 不声明未实现能力 | 按 capability 协商，不能由版本号推断 |
 
 最小 Server 的安装、环境变量、API 和 Docker 说明见 [README](../apps/server/README.zh.md)。未配置 STUN/TURN 时局域网仍可能通过 host candidate 直连；设置 `DSH_SERVER_WEBRTC_ENABLED=0` 可在 `/ws/v1/connect` 禁用服务端 WebRTC 协调（完整禁止加密通道内的带内 WebRTC 升级还需 Host 插件或客户端配套支持）；它不是完整站点的替代实现。
@@ -60,6 +60,6 @@ TURN credential 仅向有权限且正在建立连接的双方签发；TURN secre
 - 可记录脱敏设备/连接 ID、错误码、状态、时长和聚合流量；不得把授权 header、Cookie 或完整敏感请求体写入日志。
 - refresh 轮换与直接后继恢复必须原子持久化，保留原过期时间；过时 token 不能撤销当前有效 pair。
 - 设备/关系撤销更新持久状态并终止相关活动连接；不影响其他授权设备。
-- Admin 只管理账号、设备、连接和部署元数据，不获得会话解密能力。完整站点的 Admin 鉴权与路由在其所属仓库维护。
+- Admin 只管理账号、设备、连接和部署元数据，不获得会话解密能力。自部署版只有部署者账号能调用 `/api/v1/admin/accounts`（GET 列表、POST 创建、PATCH 停用、启用或重置密码）和 `DELETE /api/v1/admin/devices/:id`。普通账号使用 `POST /api/v1/account/password` 修改自己的密码。
 - TLS 反向代理需支持 WebSocket upgrade；API/WS 先于 SPA fallback，未知 API 返回 JSON 错误。健康检查不暴露凭据或敏感配置。
 - 备份持久设备状态及本 Server 所需 secret；不要把 Host/Client 私钥复制到 Server。恢复、迁移和多实例部署遵循对应 runtime 的运维指南。

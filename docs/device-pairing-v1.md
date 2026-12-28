@@ -12,7 +12,7 @@ Host 是 DS Harness 插件，不要求 CLI。验证码不向 Host API、通知�
 
 ## 数据与兼容性
 
-- 自部署 Server（`apps/server`）只接受部署者配置的 `DSH_SERVER_ACCOUNT`。Host 和手机至少一端须已登记在该账号下且未被撤销。新 Host 可以展示二维码，但两端均未登记时，`claim` 返回 HTTP 403 `PAIRING_REQUIRED`，不签发验证码。写入授权前再次核验，包括升级前已领取验证码或待完成登记的会话。成功签发的凭据只使用 `accountKind=standard`。旧 `device_only` 身份不能继续使用，也不会转入该账号。
+- 自部署 Server（`apps/server`）支持管理员和普通账号。Host 和手机至少一端须已登记在有效账号下且未被撤销。新 Host 可以展示二维码，但两端均未登记时，`claim` 返回 HTTP 403 `PAIRING_REQUIRED`，不签发验证码。写入授权前再次核验，包括升级前已领取验证码或待完成登记的会话。成功签发的凭据只使用 `accountKind=standard`。旧 `device_only` 身份不能继续使用，也不会转入该账号。
 - 仅独立完整 Server 允许新 Host 与新手机直接配对，创建随机 `dsh-device:<UUID>` 内部账号，`account_kind=device_only`，无密码。
 - 一端已经登记：沿用该端所有者；另一端新设备归入同一内部账号，但只创建本次 Host—手机关系。
 - 双端已有相同所有者：只明确授权本次关系。若这对关系此前撤销，本次重新扫码和验证码确认才允许恢复这一对；其他撤销关系不恢复。

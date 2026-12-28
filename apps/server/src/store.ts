@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto'
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, randomUUID, scrypt, scryptSync, timingSafeEqual } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { mkdir, rename, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
@@ -58,9 +58,25 @@ const savedMembershipSchema = z.object({
   authorizedAt: z.number().int().nonnegative().safe(),
   revoked: z.boolean(),
 })
+const userSchema = z.object({
+  account: z.email().max(254),
+  salt: z.string().min(1),
+  verifier: z.string().regex(/^[0-9a-f]{64}$/),
+  disabled: z.boolean(),
+  invalidatedAt: z.number().int().nonnegative(),
+})
+type User = z.infer<typeof userSchema>
+
+function passwordVerifier(password: string, salt: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    scrypt(password, salt, 32, (error, key) => error ? reject(error) : resolve(key.toString('hex')))
+  })
+}
+
 const stateSchema = z.object({
   // V1 readers discard unknown fields on startup, including every access restriction.
-  version: z.union([z.literal(1), z.literal(2)]),
+  version: z.union([z.literal(1), z.literal(2), z.literal(3)]),
+  users: z.array(userSchema).optional(),
   pairings: z.record(z.string().uuid(), z.string()).optional(),
   account: z.string(),
   salt: z.string(),
@@ -77,6 +93,7 @@ const REFRESH_WINDOW = 30 * DAY
 // Legacy rotations kept the exact deadline from the initial grant.
 const grantStart = (record: SavedToken) => record.startedAt ?? record.expires - REFRESH_WINDOW
 type SaveSnapshot = {
+  users?: User[]
   pairings?: Record<string, string>
   devices?: Record<string, SavedDevice>
   memberships?: Record<string, SavedMembership>
@@ -127,6 +144,7 @@ export class Store {
   private writeQueue: Promise<void> = Promise.resolve()
   private touchTimer: ReturnType<typeof setTimeout> | undefined
   private touchDirty = false
+  onAccountInvalidated: (account: string) => void = () => {}
   onInvalidate: (id: string) => void = () => {}
   onRevokePair: (hostId: string, clientId: string) => void = () => {}
   onPersistError: (error: unknown) => void = error => {
@@ -141,18 +159,95 @@ export class Store {
     // The stored login verifier must not be sufficient to open recovery records.
     this.pairingKey = scryptSync(password, JSON.stringify(['dsh-pairing-storage/v1', account, salt]), 32)
     this.state = previous ?? { version: 2, account, salt, verifier, devices: {}, tokens: {} }
+    // Older binaries drop unknown fields. Only upgrade when adding the first user.
+    if (this.state.version === 3) {
+      const users = this.state.users
+      if (this.state.account !== account || !users?.length
+        || new Set(users.map(u => u.account)).size !== users.length
+        || users.some(u => u.account !== u.account.toLowerCase() || u.account === account.toLowerCase())) {
+        throw new Error('Invalid account configuration. Keep the original DSH_SERVER_ACCOUNT for this data file.')
+      }
+    } else if (this.state.users !== undefined) {
+      throw new Error('Unexpected user data in legacy state.')
+    }
     if (this.state.account !== account) {
       this.state.devices = {}
       delete this.state.memberships
     }
     if (this.state.account !== account || !equal(this.state.verifier, verifier)) {
-      this.state.tokens = {}
+      // The deployment password seals all short-lived pairing records, but
+      // changing it should not sign out devices owned by other active users.
+      this.state.tokens = Object.fromEntries(Object.entries(this.state.tokens).filter(([, token]) => {
+        const device = this.getRaw(token.deviceId)
+        return device && this.ownerOf(device) !== account && this.belongsToConfiguredAccount(device)
+      }))
       delete this.state.pairings
     }
     if (!pairingEnabled) delete this.state.pairings
-    this.state.version = 2
+    if (this.state.version === 1) this.state.version = 2
     Object.assign(this.state, { account, verifier })
     this.saveSync()
+  }
+  private user(account: string) {
+    return this.state.users?.find(u => u.account === account)
+  }
+  private active(account: string): boolean {
+    return account === this.account || this.user(account)?.disabled === false
+  }
+  async login(email: string, password: string): Promise<string> {
+    const account = email === this.account ? email : email.toLowerCase()
+    const user = this.user(account)
+    // Perform the same work for unknown and suspended users. Check the record
+    // again after scrypt in case a reset or suspension raced this login.
+    const record = user ?? this.state
+    const candidate = await passwordVerifier(password, record.salt)
+    if (!equal(candidate, record.verifier) || this.user(account) !== user
+      || (user ? user.disabled : email !== this.account)) throw new ApiError('AUTH_INVALID', 401)
+    return account
+  }
+  adminAccounts() {
+    const accounts = [{ account: this.account, disabled: false }, ...(this.state.users ?? [])]
+    return accounts.map(({ account, disabled }) => ({
+      account, disabled, isAdmin: account === this.account,
+      devices: Object.values(this.state.devices).filter(d => !d.revoked
+        && this.accountKindOf(d) === 'standard' && this.ownerOf(d) === account)
+        .map(({ descriptor: { deviceId, name, role, platform }, lastSeenAt }) =>
+          ({ deviceId, name, role, platform, lastSeenAt })),
+    }))
+  }
+  async createUser(account: string, password: string, authorize: () => void): Promise<void> {
+    const salt = secret()
+    const verifier = await passwordVerifier(password, salt)
+    await this.enqueue(async () => {
+      authorize()
+      if (account === this.account.toLowerCase() || this.user(account)
+        || Object.values(this.state.devices).some(d => this.ownerOf(d) === account)) {
+        throw new ApiError('ACCOUNT_EXISTS', 409)
+      }
+      const users = [...(this.state.users ?? []), { account, salt, verifier, disabled: false, invalidatedAt: 0 }]
+      await this.save({ users })
+      this.state.users = users
+      this.state.version = 3
+    })
+  }
+  async updateUser(account: string, change: { password: string } | { disabled: boolean }, authorize: () => void): Promise<void> {
+    if (account === this.account.toLowerCase()) throw new ApiError('ADMIN_PROTECTED', 403)
+    const salt = secret()
+    const update = 'password' in change ? { salt, verifier: await passwordVerifier(change.password, salt) } : change
+    await this.enqueue(async () => {
+      authorize()
+      const current = this.user(account)
+      if (!current) throw new ApiError('ACCOUNT_NOT_FOUND', 404)
+      if ('disabled' in update && current.disabled === update.disabled) return
+      const users = this.state.users!.map(u => u === current ? { ...u, ...update, invalidatedAt: Date.now() } : u)
+      const ids = new Set(Object.values(this.state.devices)
+        .filter(d => !d.revoked && this.ownerOf(d) === account).map(d => d.descriptor.deviceId))
+      const tokens = Object.fromEntries(Object.entries(this.state.tokens).filter(([, token]) => !ids.has(token.deviceId)))
+      await this.save({ users, tokens })
+      Object.assign(this.state, { users, tokens })
+      this.onAccountInvalidated(account)
+      for (const id of ids) this.onInvalidate(id)
+    })
   }
   private saveSync(): void {
     mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 })
@@ -197,7 +292,8 @@ export class Store {
       const pairings = snapshot?.pairings ?? this.state.pairings
       const header = JSON.stringify({
         ...(pairings && Object.keys(pairings).length > 0 ? { pairings } : {}),
-        version: this.state.version,
+        version: snapshot?.users ? 3 : this.state.version,
+        users: snapshot?.users ?? this.state.users,
         account: this.state.account,
         salt: this.state.salt,
         verifier: this.state.verifier,
@@ -271,7 +367,9 @@ export class Store {
   }
 
   canRecoverPairing(credentials: PairingSideCredentials): boolean {
-    if (credentials.accountKind !== 'standard' || credentials.account !== this.account) return false
+    const device = this.getRaw(credentials.device.deviceId)
+    if (!device || device.revoked || !this.belongsToConfiguredAccount(device)
+      || credentials.accountKind !== 'standard' || credentials.account !== this.ownerOf(device)) return false
     const token = this.state.tokens[hash(credentials.tokens.refreshToken)]
     return token?.kind === 'refresh' && token.deviceId === credentials.device.deviceId
       && !token.used && token.expires > Date.now()
@@ -293,7 +391,7 @@ export class Store {
   // Retain old device-only records to prevent identity reuse, without granting
   // them access to this instance or silently transferring them to the Web owner.
   private belongsToConfiguredAccount(d: SavedDevice): boolean {
-    return this.ownerOf(d) === this.account && this.accountKindOf(d) === 'standard'
+    return this.active(this.ownerOf(d)) && this.accountKindOf(d) === 'standard'
   }
   list(): SavedDevice[] {
     return Object.values(this.state.devices).filter(d => !d.revoked && this.belongsToConfiguredAccount(d))
@@ -313,7 +411,8 @@ export class Store {
     if (!source || !target || source.revoked || target.revoked) return undefined
     if (source.descriptor.role === target.descriptor.role) return undefined
     if (!this.belongsToConfiguredAccount(source) || !this.belongsToConfiguredAccount(target)) return undefined
-    const owner = this.account
+    const owner = this.ownerOf(source)
+    if (owner !== this.ownerOf(target)) return undefined
     const hostId = source.descriptor.role === 'host' ? sourceId : targetId
     const clientId = source.descriptor.role === 'client' ? sourceId : targetId
     const key = membershipKey(hostId, clientId)
@@ -416,7 +515,9 @@ export class Store {
     }
     const conflict = this.pairingDeviceFailure(host) ?? this.pairingDeviceFailure(mobile)
     if (conflict) return conflict
-    if (!this.getRaw(host.deviceId) && !this.getRaw(mobile.deviceId)) return 'PAIRING_REQUIRED'
+    const h = this.getRaw(host.deviceId), m = this.getRaw(mobile.deviceId)
+    if (!h && !m) return 'PAIRING_REQUIRED'
+    if (h && m && this.ownerOf(h) !== this.ownerOf(m)) return 'PAIRING_ACCOUNT_CONFLICT'
     return undefined
   }
 
@@ -431,11 +532,14 @@ export class Store {
       if (failureReason) return { ok: false, failureReason }
       const existingHost = this.getRaw(hostInput.deviceId)
       const existingMobile = this.getRaw(mobileInput.deviceId)
-      const ownerAccount = this.account
+      const ownerAccount = this.ownerOf(existingHost ?? existingMobile!)
+      if (session.createdAt <= (this.user(ownerAccount)?.invalidatedAt ?? 0)) {
+        return { ok: false, failureReason: 'PAIRING_ACCOUNT_CONFLICT' }
+      }
       const accountKind = 'standard' as const
 
       const newCount = (existingHost ? 0 : 1) + (existingMobile ? 0 : 1)
-      if (this.list().length + newCount > 256) {
+      if (this.listForAccount(ownerAccount).length + newCount > 256) {
         return { ok: false, failureReason: 'HOST_DEVICE_LIMIT_REACHED' }
       }
 
@@ -535,11 +639,12 @@ export class Store {
     })
   }
   /** Only replace credentials. The CLI's descriptor may predate a rename or Host upgrade. */
-  async reauthorize(descriptor: AccountDeviceDescriptor, authorize: () => void): Promise<IssuedTokens> {
+  async reauthorize(descriptor: AccountDeviceDescriptor, authorize: () => string): Promise<IssuedTokens> {
     return this.enqueue(async () => {
-      authorize()
+      const account = authorize()
       const { deviceId, identityKey, role } = descriptor
       const current = this.get(deviceId)
+      if (this.ownerOf(current) !== account) throw new ApiError('DEVICE_OWNERSHIP_REQUIRED', 403)
       if (this.isPairingRestricted(current) || this.isInboundOnly(current)) throw new ApiError('DEVICE_SCOPE_REQUIRED', 403)
       if (current.descriptor.identityKey !== identityKey || current.descriptor.role !== role
         || this.hasOtherDeviceWithKey(deviceId, identityKey)) throw new ApiError('PEER_IDENTITY_MISMATCH', 409)
@@ -550,25 +655,27 @@ export class Store {
       return issued
     })
   }
-  async register(descriptor: AccountDeviceDescriptor, options?: { allowExisting?: boolean; authorize?: () => void }): Promise<IssuedTokens> {
+  async register(descriptor: AccountDeviceDescriptor, options?: { allowExisting?: boolean; authorize?: () => string }): Promise<IssuedTokens> {
     return this.enqueue(async () => {
-      options?.authorize?.()
+      const ownerAccount = options?.authorize ? options.authorize() : this.account
+      if (!this.active(ownerAccount)) throw new ApiError('ACCOUNT_AUTH_REQUIRED', 401)
       const allowExisting = options?.allowExisting ?? true
       const old = Object.hasOwn(this.state.devices, descriptor.deviceId) ? this.state.devices[descriptor.deviceId] : undefined
       if (old?.revoked) throw new ApiError('DEVICE_REVOKED', 403)
       if (old && (this.isPairingRestricted(old) || !this.belongsToConfiguredAccount(old))) {
         throw new ApiError('DEVICE_SCOPE_REQUIRED', 403)
       }
+      if (old && this.ownerOf(old) !== ownerAccount) throw new ApiError('DEVICE_OWNERSHIP_REQUIRED', 403)
       if (old && !allowExisting) throw new ApiError('INVALID_MESSAGE', 409)
       if (old && (old.descriptor.identityKey !== descriptor.identityKey || old.descriptor.role !== descriptor.role)) throw new ApiError('PEER_IDENTITY_MISMATCH', 409)
       if (this.hasOtherDeviceWithKey(descriptor.deviceId, descriptor.identityKey)) {
         throw new ApiError(allowExisting ? 'PEER_IDENTITY_MISMATCH' : 'INVALID_MESSAGE', 409)
       }
-      if (!old && this.list().length >= 256) throw new ApiError('RATE_LIMITED', 429)
+      if (!old && this.listForAccount(ownerAccount).length >= 256) throw new ApiError('RATE_LIMITED', 429)
       const oldLastSeenAt = old?.lastSeenAt ?? 0
       const oldClientVersion = old?.descriptor.clientVersion
       const oldHarnessVersion = old?.descriptor.role === 'host' ? old.descriptor.harnessVersion : undefined
-      const candidateDevice: SavedDevice = { descriptor: { ...descriptor }, revoked: false, lastSeenAt: oldLastSeenAt }
+      const candidateDevice: SavedDevice = { ownerAccount, accountKind: 'standard', descriptor: { ...descriptor }, revoked: false, lastSeenAt: oldLastSeenAt }
       const candidateDevices: Record<string, SavedDevice> = { ...this.state.devices, [descriptor.deviceId]: candidateDevice }
       // A login refreshes credentials only. Keep revoked edges until explicit re-pairing.
       const { tokens: candidateTokens, issued } = this.prepareIssue(
@@ -592,8 +699,8 @@ export class Store {
         }
       }
       this.state.devices[descriptor.deviceId] = {
+        ...candidateDevice,
         descriptor: committedDescriptor,
-        revoked: false,
         lastSeenAt: committedLastSeenAt,
       }
       this.state.tokens = candidateTokens
@@ -703,10 +810,11 @@ export class Store {
       this.onInvalidate(deviceId)
     })
   }
-  async revoke(id: string, options?: { authorize?: () => void }): Promise<void> {
+  async revoke(id: string, options?: { authorize?: () => void; includeDisabled?: boolean }): Promise<void> {
     await this.enqueue(async () => {
       options?.authorize?.()
-      const device = this.get(id)
+      const device = options?.includeDisabled ? this.getRaw(id) : this.get(id)
+      if (!device || device.revoked || this.accountKindOf(device) !== 'standard') throw new ApiError('DEVICE_NOT_FOUND', 404)
       const candidateDevices: Record<string, SavedDevice> = { ...this.state.devices, [id]: { ...device, revoked: true } }
       const candidateTokens: Record<string, SavedToken> = {}
       for (const key in this.state.tokens) {

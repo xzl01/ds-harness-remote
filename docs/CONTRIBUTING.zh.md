@@ -22,7 +22,7 @@
 | `packages/{protocol,crypto,p2p,webrtc,client-core}` 与 `packages/protocol/fixtures/` | 共享线协议 schema、Noise 加密、WebRTC 传输、客户端核心与一致性测试向量 |
 | `packages/app-core`、`apps/android`、`apps/ios` | Android 与 iOS 共用的 React Native / Expo 应用核心（`packages/app-core`）及双端原生壳工程 |
 | `apps/harmony` | HarmonyOS 原生客户端（ArkTS + ArkWeb WebRTC），独立于 pnpm workspace 构建 |
-| `apps/server` | 单账号最小自部署 Server（Noise/Control 盲转发、可选 WebRTC/TURN、密文 Relay 与 Docker/Compose） |
+| `apps/server` | 多账号自部署 Server（Noise/Control 盲转发、可选 WebRTC/TURN、密文 Relay 与 Docker/Compose） |
 | `apps/browser` | Chrome/Edge MV3 启动器扩展 |
 
 ### 明确不在本仓库范围内

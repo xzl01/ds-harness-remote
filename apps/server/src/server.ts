@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto'
 import { isIP } from 'node:net'
 import { z } from 'zod'
 import { MAX_DEVICE_NAME_LENGTH, deviceRegistrationRequestSchema, deviceRefreshRequestSchema, parseWireJson, registerOwnedRoleRequestSchema } from '@ds-harness-remote/protocol'
-import { ApiError, Store, equal, hash, redactPersistError, secret } from './store.js'
+import { ApiError, Store, hash, redactPersistError, secret } from './store.js'
 import { Gateway } from './gateway.js'
 import {
   PAIRING_PROTOCOL,
@@ -113,6 +113,10 @@ export {
 export type { GatewayTimingOptions, NormalizedGatewayOptions } from './config.js'
 
 const loginSchema = z.object({ email: z.string().min(1).max(254), password: z.string().min(1).max(1024) }).strict()
+const memberEmail = z.string().trim().toLowerCase().pipe(z.email().max(254))
+const newPassword = z.string().min(12).max(1024).refine(value => value.trim().length > 0)
+const createAccount = z.strictObject({ email: memberEmail, password: newPassword })
+const changeAccount = z.union([createAccount, z.strictObject({ email: memberEmail, disabled: z.boolean() })])
 const publicDir = fileURLToPath(new URL('../dist/public/', import.meta.url))
 function readAssets(): Map<string, Buffer> {
   if (!existsSync(publicDir)) return new Map()
@@ -205,7 +209,10 @@ export function createRemoteServer(config: Config) {
   const pairingEnabled = pairingCfg.enabled !== false
   const store = new Store(config.dataFile, config.account.trim(), config.password, pairingEnabled, config.refreshPolicy)
   const assets = readAssets()
-  const sessions = new Map<string, number>()
+  const sessions = new Map<string, { account: string; expires: number }>()
+  store.onAccountInvalidated = account => {
+    for (const [key, session] of sessions) if (session.account === account) sessions.delete(key)
+  }
   const limits = new Map<string, { count: number; until: number }>()
   function rate(key: string, max: number) {
     for (const [k, v] of limits) if (v.until < Date.now()) limits.delete(k)
@@ -218,16 +225,30 @@ export function createRemoteServer(config: Config) {
     if (authorization) return authorization.startsWith('Bearer ') ? authorization.slice(7) : ''
     return /(?:^|;\s*)dsh_session=([A-Za-z0-9_-]+)/.exec(req.headers.cookie ?? '')?.[1] ?? ''
   }
-  function accountAuth(req: IncomingMessage) {
+  function sessionAccount(req: IncomingMessage) {
     const key = hash(token(req))
-    if ((sessions.get(key) ?? 0) <= Date.now()) { sessions.delete(key); throw new ApiError('ACCOUNT_AUTH_REQUIRED', 401) }
+    const session = sessions.get(key)
+    if (!session || session.expires <= Date.now()) { sessions.delete(key); return undefined }
+    return session.account
+  }
+  function accountAuth(req: IncomingMessage) {
+    const account = sessionAccount(req)
+    if (!account) throw new ApiError('ACCOUNT_AUTH_REQUIRED', 401)
+    return account
+  }
+  function adminAuth(req: IncomingMessage) {
+    if (accountAuth(req) !== store.account) throw new ApiError('ADMIN_REQUIRED', 403)
+  }
+  function authorizeOwner(req: IncomingMessage, id: string) {
+    const account = accountAuth(req)
+    if (store.ownerOf(store.get(id)) !== account) throw new ApiError('DEVICE_NOT_FOUND', 404)
   }
   function deviceAuth(req: IncomingMessage) {
     if (!req.headers.authorization?.startsWith('Bearer ')) throw new ApiError('AUTH_REQUIRED', 401)
     return store.authenticate(req.headers.authorization.slice(7))
   }
   function cookie(value: string, age: number): string { return `dsh_session=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${age}${url.protocol === 'https:' ? '; Secure' : ''}` }
-  const profile = () => ({ account: store.account, profile: { displayName: store.account }, isAdmin: false })
+  const profile = (account: string) => ({ account, profile: { displayName: account }, isAdmin: account === store.account })
   const server = createServer({ requestTimeout: 15000, headersTimeout: 10000 }, (req, res) => {
     res.setHeader('Cache-Control', 'no-store')
     res.setHeader('X-Content-Type-Options', 'nosniff')
@@ -397,26 +418,68 @@ export function createRemoteServer(config: Config) {
     if (method === 'POST' && path === '/api/v1/auth/login') {
       rate(`login:${client}`, 20)
       const credentials = loginSchema.parse(await body(req))
-      if (!equal(credentials.email.trim(), store.account) || !equal(credentials.password, config.password)) throw new ApiError('AUTH_INVALID', 401)
-      for (const [key, expires] of sessions) if (expires <= Date.now()) sessions.delete(key)
-      if (sessions.size >= 256) throw new ApiError('RATE_LIMITED', 429)
+      const account = await store.login(credentials.email.trim(), credentials.password)
+      let activeSessions = 0
+      for (const [key, session] of sessions) {
+        if (session.expires <= Date.now()) sessions.delete(key)
+        else if (session.account === account) activeSessions++
+      }
+      if (activeSessions >= 256) throw new ApiError('RATE_LIMITED', 429)
       const value = secret(), expiresAt = Date.now() + 8 * 3600_000
-      sessions.set(hash(value), expiresAt)
+      sessions.set(hash(value), { account, expires: expiresAt })
       res.setHeader('Set-Cookie', cookie(value, 8 * 3600))
-      json(res, 200, { ...profile(), token: value, expiresAt }); return
+      json(res, 200, { ...profile(account), token: value, expiresAt }); return
     }
-    if (method === 'GET' && path === '/api/v1/auth/me') { accountAuth(req); json(res, 200, profile()); return }
+    if (method === 'GET' && path === '/api/v1/auth/me') { json(res, 200, profile(accountAuth(req))); return }
     if (method === 'POST' && path === '/api/v1/auth/logout') {
       sessions.delete(hash(token(req))); res.setHeader('Set-Cookie', cookie('', 0)); json(res, 200, { status: 'ok' }); return
     }
+    if (method === 'POST' && path === '/api/v1/account/password') {
+      const account = accountAuth(req)
+      if (account === store.account) throw new ApiError('ADMIN_PROTECTED', 403)
+      rate(`login:${client}`, 20)
+      const { currentPassword, password } = z.strictObject({
+        currentPassword: z.string().min(1).max(1024), password: newPassword,
+      }).parse(await body(req))
+      await store.login(account, currentPassword)
+      await store.updateUser(account, { password }, () => accountAuth(req))
+      res.setHeader('Set-Cookie', cookie('', 0))
+      json(res, 200, { status: 'ok' }); return
+    }
+    if (path === '/api/v1/admin/accounts') {
+      const authorize = () => adminAuth(req)
+      authorize()
+      if (method === 'GET') {
+        const items = store.adminAccounts().map(item => ({
+          ...item, devices: item.devices.map(d => ({ ...d, online: gateway.peers.has(d.deviceId) })),
+        }))
+        json(res, 200, { items }); return
+      }
+      if (method === 'POST') {
+        const { email, password } = createAccount.parse(await body(req))
+        await store.createUser(email, password, authorize)
+        json(res, 201, { status: 'created' }); return
+      }
+      if (method === 'PATCH') {
+        const { email, ...change } = changeAccount.parse(await body(req))
+        await store.updateUser(email, change, authorize)
+        json(res, 200, { status: 'ok' }); return
+      }
+    }
+    const adminDevice = /^\/api\/v1\/admin\/devices\/([^/]+)$/.exec(path)
+    if (method === 'DELETE' && adminDevice) {
+      adminAuth(req)
+      await store.revoke(adminDevice[1]!, { authorize: () => adminAuth(req), includeDisabled: true })
+      json(res, 200, { status: 'revoked' }); return
+    }
     if (method === 'GET' && path === '/api/v1/account/devices') {
-      accountAuth(req); json(res, 200, { items: store.listForAccount(store.account).map(d => descriptor(d)), serverUrl: url.origin, transport: gateway.webrtcEnabled ? 'webrtc' : 'relay' }); return
+      json(res, 200, { items: store.listForAccount(accountAuth(req)).map(d => descriptor(d)), serverUrl: url.origin, transport: gateway.webrtcEnabled ? 'webrtc' : 'relay' }); return
     }
     const accountDeviceMatch = /^\/api\/v1\/account\/devices\/([^/]+)$/.exec(path)
     if (method === 'PATCH' && accountDeviceMatch) {
       const targetId = accountDeviceMatch[1]!
       const authorizePatch = () => {
-        if ((sessions.get(hash(token(req))) ?? 0) <= Date.now()) {
+        if (!sessionAccount(req)) {
           const source = deviceAuth(req)
           if (source.descriptor.role !== 'client'
             || store.isPairingRestricted(source)
@@ -425,8 +488,7 @@ export function createRemoteServer(config: Config) {
             throw new ApiError('MEMBERSHIP_REQUIRED', 403)
           }
         } else {
-          const target = store.get(targetId)
-          if (store.ownerOf(target) !== store.account) throw new ApiError('DEVICE_NOT_FOUND', 404)
+          authorizeOwner(req, targetId)
         }
         if (store.get(targetId).descriptor.role !== 'host') throw new ApiError('MEMBERSHIP_REQUIRED', 403)
       }
@@ -438,10 +500,7 @@ export function createRemoteServer(config: Config) {
     }
     if (method === 'DELETE' && accountDeviceMatch) {
       const targetId = accountDeviceMatch[1]!
-      const authorizeDelete = () => {
-        accountAuth(req)
-        if (store.ownerOf(store.get(targetId)) !== store.account) throw new ApiError('DEVICE_NOT_FOUND', 404)
-      }
+      const authorizeDelete = () => authorizeOwner(req, targetId)
       authorizeDelete()
       await store.revoke(targetId, { authorize: authorizeDelete })
       json(res, 200, { status: 'revoked' }); return
@@ -460,9 +519,9 @@ export function createRemoteServer(config: Config) {
           if (source.descriptor.deviceId === device.deviceId || source.descriptor.role === device.role || source.descriptor.identityKey === device.identityKey) {
             throw new ApiError('INVALID_MESSAGE', 409)
           }
-        } else {
-          accountAuth(req)
+          return store.ownerOf(source)
         }
+        return accountAuth(req)
       }
       authorizeRegister()
       json(res, 200, await store.register(device, { allowExisting: !isOwnedRole, authorize: authorizeRegister })); return
@@ -511,10 +570,7 @@ export function createRemoteServer(config: Config) {
     const renameMatch = /^\/api\/v1\/devices\/([^/]+)\/name$/.exec(path)
     if (method === 'POST' && renameMatch) {
       const targetId = renameMatch[1]!
-      const authorizeRename = () => {
-        accountAuth(req)
-        if (store.ownerOf(store.get(targetId)) !== store.account) throw new ApiError('DEVICE_NOT_FOUND', 404)
-      }
+      const authorizeRename = () => authorizeOwner(req, targetId)
       authorizeRename()
       const { name } = z.object({ name: z.string().trim().min(1).max(80) }).parse(await body(req))
       const updated = await store.rename(targetId, name, { authorize: authorizeRename })

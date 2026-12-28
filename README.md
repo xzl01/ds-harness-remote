@@ -114,7 +114,7 @@ By default, Remote uses this project's hosted Server at [https://dsh.r2049.cn](h
 
 If you’re outside Asia, you can also use [https://ds-harness-remote.com](https://ds-harness-remote.com).
 
-For self-hosting, use the repository's [minimal Server](apps/server/README.md). The current version includes WebRTC LAN/P2P/TURN coordination (TURN requires your own coturn deployment) and an encrypted Relay Server, but does not provide the full hosted Remote Web experience.
+For self-hosting, use the repository's [self-hosted Server](apps/server/README.md). Build this checkout for administrator-managed accounts and device revocation. The current version includes WebRTC LAN/P2P/TURN coordination (TURN requires your own coturn deployment) and an encrypted Relay Server, but does not provide the full hosted Remote Web experience.
 
 ## Screenshots
 

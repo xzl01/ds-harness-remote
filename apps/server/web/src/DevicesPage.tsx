@@ -1,16 +1,37 @@
-// Simplified upstream HostsPage + product AppHeader. No remote/open/admin actions.
 import { Alert, Button, Card, Empty, Input, Layout, Popconfirm, Space, Table, Tag, Typography } from 'antd'
 import { DeleteOutlined, EditOutlined, GithubOutlined } from '@ant-design/icons'
 import type { TableColumnsType } from 'antd'
 import { useCallback, useEffect, useState } from 'react'
-import { api, RequestError, type Device, type DeviceList } from './api'
+import { api, RequestError, type Account, type Device, type DeviceList } from './api'
+import { AdminPage, PasswordDialog } from './AdminPage'
 import { ThemeToggle } from './ThemeToggle'
 import { SiteFooter } from './SiteFooter'
 const { Paragraph, Text, Title } = Typography
-export function DevicesPage({ account, onSignedOut }: { account: string; onSignedOut: () => void }) {
+type PageProps = { account: Account; onSignedOut: () => void }
+export function Dashboard({ account, admin, onSignedOut }: PageProps & { admin: boolean }) {
+  const [loggingOut, setLoggingOut] = useState(false)
+  const [error, setError] = useState('')
+  async function logout() {
+    setLoggingOut(true)
+    try { await api('/auth/logout', {}); onSignedOut() }
+    catch (err) { setError(err instanceof Error ? err.message : '退出失败，请重试。') }
+    finally { setLoggingOut(false) }
+  }
+  return <>
+    <Layout.Header className="topbar product-topbar"><div className="topbar-inner"><div className="topbar-brand-group is-product"><a className="topbar-brand" href="/" aria-label="返回首页"><img className="topbar-brand-mark" src="/brand-whale.webp" alt="" width="40" height="40" /><span className="topbar-brand-copy"><Title level={3}>DeepSeek Harness Remote</Title><small>安全远程访问</small></span></a></div><div className="topbar-actions"><a className="topbar-github-link product-github-link" href="https://github.com/liguobao/dsh-harness-remote" target="_blank" rel="noreferrer" aria-label="GitHub"><GithubOutlined /> GitHub</a><ThemeToggle /><Button type="text" loading={loggingOut} onClick={() => void logout()}>退出登录</Button></div></div></Layout.Header>
+    <Layout.Content className="product-content selfhost-content" id="main-content">
+      <div className="app-area"><div className="workspace-view"><div className="hosts-page">
+        {error && <Alert type="error" message={error} showIcon />}
+        {admin ? <AdminPage onSignedOut={onSignedOut} /> : <DevicesPage account={account} onSignedOut={onSignedOut} />}
+      </div></div></div>
+    </Layout.Content><SiteFooter />
+  </>
+}
+
+function DevicesPage({ account, onSignedOut }: PageProps) {
+  const [changingPassword, setChangingPassword] = useState(false)
   const [result, setResult] = useState<DeviceList>()
   const [loading, setLoading] = useState(true)
-  const [loggingOut, setLoggingOut] = useState(false)
   const [error, setError] = useState('')
   const [updated, setUpdated] = useState('')
   const [renaming, setRenaming] = useState<Device>()
@@ -44,12 +65,6 @@ export function DevicesPage({ account, onSignedOut }: { account: string; onSigne
     } finally { setRemoving('') }
   }
   useEffect(() => { void load() }, [load])
-  async function logout() {
-    setLoggingOut(true)
-    try { await api('/auth/logout', {}); onSignedOut() }
-    catch (err) { setError(err instanceof Error ? err.message : '退出失败，请重试。') }
-    finally { setLoggingOut(false) }
-  }
   const devices = [...(result?.items ?? [])].sort((a, b) => Number(b.online) - Number(a.online))
   const columns: TableColumnsType<Device> = [
     {
@@ -73,17 +88,17 @@ export function DevicesPage({ account, onSignedOut }: { account: string; onSigne
     },
   ]
   return <>
-    <Layout.Header className="topbar product-topbar"><div className="topbar-inner"><div className="topbar-brand-group is-product"><a className="topbar-brand" href="/" aria-label="返回首页"><img className="topbar-brand-mark" src="/brand-whale.webp" alt="" width="40" height="40" /><span className="topbar-brand-copy"><Title level={3}>DeepSeek Harness Remote</Title><small>安全远程访问</small></span></a></div><div className="topbar-actions"><a className="topbar-github-link product-github-link" href="https://github.com/liguobao/dsh-harness-remote" target="_blank" rel="noreferrer" aria-label="GitHub"><GithubOutlined /> GitHub</a><ThemeToggle /><Button type="text" loading={loggingOut} onClick={() => void logout()}>退出登录</Button></div></div></Layout.Header>
-    <Layout.Content className="product-content selfhost-content" id="main-content">
-      <div className="app-area"><div className="workspace-view"><div className="hosts-page">
-        <header className="workspace-page-header"><div><Title level={2}>我的设备</Title><Paragraph className="selfhost-account">{account}</Paragraph></div><Space className="workspace-page-actions" wrap><Button onClick={() => void load()} loading={loading}>刷新</Button></Space></header>
+        <header className="workspace-page-header"><div><Title level={2}>我的设备</Title><Paragraph className="selfhost-account">{account.account}</Paragraph></div><Space className="workspace-page-actions" wrap>
+          {account.isAdmin ? <Button type="primary" href="/app/admin">管理后台</Button>
+            : <Button onClick={() => setChangingPassword(true)}>修改密码</Button>}
+          <Button onClick={() => void load()} loading={loading}>刷新</Button></Space></header>
+        {changingPassword && <PasswordDialog mode="self" account={account.account}
+          onClose={() => setChangingPassword(false)} onSuccess={() => window.location.assign('/app/login')} />}
         {error && <Alert className="selfhost-error" type="error" showIcon message={error} />}
         <Card className="page-card selfhost-connection" title="服务地址"><Paragraph><Text code className="selfhost-address">{result?.serverUrl ?? '加载中…'}</Text></Paragraph><Paragraph>Host 和客户端使用此地址。</Paragraph></Card>
         <Card className="page-card hosts-list-card" title="设备状态" extra={result ? <Text type="secondary">{devices.filter(d => d.online).length} / {devices.length} 台在线</Text> : undefined}>
           {!error && !loading && !devices.length ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无设备" /> : <Table<Device> rowKey="deviceId" columns={columns} dataSource={devices} loading={loading} pagination={false} scroll={{ x: 'max-content' }} />}
         </Card>
         {updated && <Paragraph className="selfhost-caption" type="secondary">更新于 {updated}</Paragraph>}
-      </div></div></div>
-    </Layout.Content><SiteFooter />
   </>
 }

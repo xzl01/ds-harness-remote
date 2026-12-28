@@ -242,3 +242,47 @@ it('migrates v1, paginates automatic memberships and preserves revocations throu
   await pair.confirm((await pair.claim()).verificationCode)
   expect(store.listVisibleHosts(id).map(item => item.device.descriptor.deviceId)).toEqual([a.descriptor.deviceId])
 })
+
+it('keeps paired devices under their registered owner, rejects cross-account claims and closes stale approvals', async () => {
+  const member = 'member@example.com'
+  const host = device('host'), phone = device('client'), outsider = device('client')
+  await store.createUser(member, password, () => {})
+  await store.register(host.descriptor, { authorize: () => member })
+  await store.register(outsider.descriptor)
+  const conflict = await begin(host, outsider)
+  await expect(conflict.claim()).rejects.toThrow('PAIRING_ACCOUNT_CONFLICT')
+  const pair = await begin(host, phone)
+  await pair.confirm((await pair.claim()).verificationCode)
+  await restart()
+  expect(pair.status().credentials).toMatchObject({ account: member, pairingRestricted: true })
+  expect(store.listForAccount(member)).toHaveLength(2)
+  expect(store.listVisibleHosts(outsider.descriptor.deviceId)).toHaveLength(0)
+  const pending = await begin(host)
+  const { verificationCode } = await pending.claim()
+  await store.updateUser(member, { disabled: true }, () => {})
+  await store.updateUser(member, { disabled: false }, () => {})
+  expect(pair.status).toThrow('PAIRING_CLOSED')
+  expect(await pending.confirm(verificationCode)).toMatchObject({ state: 'failed', credentials: null })
+})
+
+it('retains v2 devices and fails closed on admin changes or a failed multi-account write', async () => {
+  const host = device('host')
+  const credentials = await store.register(host.descriptor)
+  const state = JSON.parse(readFileSync(file, 'utf8'))
+  delete state.devices[host.descriptor.deviceId].ownerAccount
+  delete state.devices[host.descriptor.deviceId].accountKind
+  writeFileSync(file, JSON.stringify(state))
+  await restart()
+  const member = 'member@example.com'
+  await store.createUser(member, password, () => {})
+  await restart()
+  expect(store.ownerOf(store.authenticate(credentials.accessToken))).toBe(account)
+  expect(() => new Store(file, member, password)).toThrow('DSH_SERVER_ACCOUNT')
+  mkdirSync(file + '.tmp')
+  try {
+    await expect(store.updateUser(member, { disabled: true }, () => {})).rejects.toThrow()
+    expect(await store.login(member, password)).toBe(member)
+  } finally { rmSync(file + '.tmp', { recursive: true }) }
+  await restart()
+  expect(await store.login(member, password)).toBe(member)
+})

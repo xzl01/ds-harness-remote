@@ -86,10 +86,10 @@ async function rawStatus(headerLines: string[], path = '/api/v1/auth/me'): Promi
     socket.on('error', error => { clearTimeout(timer); reject(error) })
   })
 }
-async function device(role: 'host' | 'client' = 'client') {
+async function device(role: 'host' | 'client' = 'client', token = accountToken) {
   const keys = generateKeyPair()
   const descriptor = { deviceId: randomUUID(), identityKey: keys.publicKey, name: 'test-device', role, platform: 'linux', clientVersion: '0.4.15' }
-  const result = await request('/devices/register', 'POST', { v: 1, device: descriptor }, accountToken)
+  const result = await request('/devices/register', 'POST', { v: 1, device: descriptor }, token)
   expect(result.status).toBe(200)
   return { ...descriptor, keys, ...result.data }
 }
@@ -189,6 +189,102 @@ const cleanupScenario2 = async () => {
   rmSync(dir, { recursive: true, force: true })
 }
 afterEach(cleanupScenario2)
+
+describe('self-hosted account administration', () => {
+  const email = 'member@example.com'
+  const initial = 'initial-member-secret'
+  const login = (password = initial) => request('/auth/login', 'POST', { email, password })
+  const update = (change: object) => request('/admin/accounts', 'PATCH', { email, ...change }, accountToken)
+  async function createMember() {
+    const result = await request('/admin/accounts', 'POST', { email: email.toUpperCase(), password: initial }, accountToken)
+    expect(result.status).toBe(201)
+    const session = await login()
+    expect(session.data).toMatchObject({ account: email, isAdmin: false })
+    return session.data.token as string
+  }
+
+  it('reserves account management for the deployment owner and never exposes password or key material', async () => {
+    const member = await createMember()
+    const d = await device('host', member)
+    expect((await request('/auth/me', 'GET', undefined, accountToken)).data.isAdmin).toBe(true)
+    expect((await request('/admin/accounts')).status).toBe(401)
+    expect((await request('/admin/accounts', 'GET', undefined, d.accessToken)).status).toBe(401)
+    expect((await request('/admin/accounts', 'GET', undefined, member)).status).toBe(403)
+    expect((await request('/admin/accounts', 'POST', { email: 'a@b.org', password }, member)).status).toBe(403)
+    expect((await request('/admin/accounts', 'PATCH', { email, disabled: true }, member)).status).toBe(403)
+    expect((await request('/admin/devices/' + d.deviceId, 'DELETE', undefined, member)).status).toBe(403)
+    expect((await request('/admin/accounts', 'POST', { email, password }, accountToken)).status).toBe(409)
+    expect((await update({ email: account, disabled: true })).status).toBe(403)
+    expect((await update({ password: 'short' })).status).toBe(400)
+    expect((await update({ isAdmin: true })).status).toBe(400)
+    const list = await request('/admin/accounts', 'GET', undefined, accountToken)
+    expect(list.data.items[1]).toEqual({ account: email, disabled: false, isAdmin: false,
+      devices: [{ deviceId: d.deviceId, role: 'host', platform: d.platform, name: d.name, lastSeenAt: 0, online: false }] })
+    expect(readFileSync(join(dir, 'state.json'), 'utf8')).not.toContain(initial)
+    expect((await request('/admin/devices/' + d.deviceId, 'DELETE', undefined, accountToken)).status).toBe(200)
+    expect((await request('/me', 'GET', undefined, d.accessToken)).status).toBe(401)
+  })
+
+  it('isolates registration, discovery, control and mutations even for an administrator using ordinary APIs', async () => {
+    const h = await device('host')
+    const member = await createMember()
+    const client = await device('client', member)
+    const own = { deviceId: randomUUID(), identityKey: generateKeyPair().publicKey, name: 'own', role: 'host', platform: 'linux', clientVersion: 'test' }
+    expect((await request('/devices/register-owned-role', 'POST', { v: 1, device: own }, client.accessToken)).status).toBe(200)
+    const directory = await request('/device-directory', 'GET', undefined, client.accessToken)
+    expect(directory.data.items.map((d: any) => d.deviceId)).toEqual([own.deviceId])
+    expect((await request('/account/devices', 'GET', undefined, accountToken)).data.items.map((d: any) => d.deviceId)).toEqual([h.deviceId])
+    expect((await request('/devices/' + h.deviceId + '/presence', 'GET', undefined, client.accessToken)).status).toBe(403)
+    expect((await request('/devices/' + h.deviceId + '/name', 'POST', { name: 'changed' }, member)).status).toBe(404)
+    expect((await request('/account/devices/' + h.deviceId, 'PATCH', { name: 'changed' }, member)).status).toBe(404)
+    expect((await request('/account/devices/' + h.deviceId, 'DELETE', undefined, member)).status).toBe(404)
+    expect((await request('/devices/register', 'POST', { v: 1, device: own }, accountToken)).status).toBe(403)
+    expect((await request('/devices/reauthorize', 'POST', { v: 1, device: own }, accountToken)).status).toBe(403)
+    const hostWire = await socket(h), wire = await socket(client)
+    await hostWire.next('hello.ack')
+    await wire.next('hello.ack')
+    wire.send('connect.request', { hostDeviceId: h.deviceId, preferredTransports: ['relay'] })
+    expect(await wire.next('error')).toMatchObject({ code: 'MEMBERSHIP_REQUIRED' })
+    const closed = once(wire.ws, 'close')
+    expect((await update({ disabled: true })).status).toBe(200)
+    await closed
+    expect((await login()).status).toBe(401)
+    expect((await update({ disabled: false })).status).toBe(200)
+    expect((await login()).status).toBe(200)
+    expect((await request('/auth/me', 'GET', undefined, member)).status).toBe(401)
+    expect((await request('/me', 'GET', undefined, client.accessToken)).status).toBe(401)
+    expect((await request('/auth/refresh', 'POST', { deviceId: client.deviceId, refreshToken: client.refreshToken })).status).toBe(401)
+    hostWire.send('ping', { nonce: 'unaffected' })
+    expect(await hostWire.next('pong')).toEqual({ nonce: 'unaffected' })
+  })
+
+  it('persists separate owners and invalidates sessions and credentials across password changes and restart', async () => {
+    const original = await device('host')
+    const member = await createMember()
+    const client = await device('client', member)
+    const newPassword = 'member-updated-password'
+    expect((await request('/account/password', 'POST', { currentPassword: 'wrong', password: newPassword }, member)).status).toBe(401)
+    expect((await request('/account/password', 'POST', { currentPassword: initial, password: newPassword }, member)).status).toBe(200)
+    expect((await request('/auth/me', 'GET', undefined, member)).status).toBe(401)
+    expect((await login()).status).toBe(401)
+    const next = await login(newPassword)
+    expect(next.status).toBe(200)
+    expect((await update({ password: initial })).status).toBe(200)
+    expect((await request('/auth/me', 'GET', undefined, next.data.token)).status).toBe(401)
+    await app.close()
+    await start()
+    expect((await login(newPassword)).status).toBe(401)
+    const session = await login()
+    expect((await request('/account/devices', 'GET', undefined, session.data.token)).data.items.map((d: any) => d.deviceId)).toEqual([client.deviceId])
+    expect((await request('/me', 'GET', undefined, client.accessToken)).status).toBe(401)
+    expect((await request('/me', 'GET', undefined, original.accessToken)).status).toBe(200)
+    const second = await device('host', session.data.token)
+    await app.close()
+    await start('rotated-admin-password')
+    expect((await request('/me', 'GET', undefined, original.accessToken)).status).toBe(401)
+    expect((await request('/me', 'GET', undefined, second.accessToken)).status).toBe(200)
+  })
+})
 
 describe('account and device authorization', () => {
   it('returns complete authorized Host descriptors only to device clients and keeps the legacy list keyless', async () => {

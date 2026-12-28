@@ -2,9 +2,16 @@
 
 **English** · [中文](README.zh.md)
 
-A single-account Remote Server with WebRTC (LAN / P2P / TURN) and end-to-end encrypted Relay, configured through environment variables. Its Web UI includes a landing page, sign-in, and device status page. The Server is deployed separately from the Host plugin bundle.
+This build supports multiple accounts, device administration, WebRTC (LAN / P2P / TURN) and end-to-end encrypted Relay. Deploy it separately from the Host plugin. The Web UI does not include remote conversations.
 
-This remains a small self-hosted Server that we intend to maintain. The product shape of the full Server Web is still evolving, so this repository does not promise to open source the current or future full site.
+## Account administration
+
+1. Set the sole administrator in `DSH_SERVER_ACCOUNT` and `DSH_SERVER_PASSWORD`. For an upgrade, stop the server and back up the volume and configuration first. Keep the original account.
+2. Sign in and open **管理后台** at `/app/admin`. Create users with an email address and an initial password of at least 12 characters. Emails are stored in lowercase. There is no email delivery or public signup. Share initial credentials securely.
+3. Users can change their password on the device page before signing in on their Host and Client. The administrator can search accounts, disable or enable users, reset passwords, inspect device status and permanently revoke devices. Administration does not grant cross-account remote access.
+4. Disabling a user or changing their password invalidates their Web sessions and device tokens and disconnects their control sockets. Sign in again or repeat QR pairing for restricted devices. Ownership and revocations persist. Change the administrator password through the environment only. Restarting with a new password clears all short-lived pairing recovery records and administrator device tokens, preserving other users' device tokens.
+
+**Migration** keeps the existing v1 to v2 upgrade. Adding the first user upgrades the file to v3. Older builds reject v3 and changing `DSH_SERVER_ACCOUNT` stops startup. To roll back, stop the server and restore the previous backup. Restrict access to backups and state files containing salted scrypt verifiers.
 
 ## Self-hosted Web flow
 
@@ -16,13 +23,11 @@ The device list lets you rename a device and revoke ones you no longer use (`DEL
 
 [QR pairing](../../docs/device-pairing-v1.md) is enabled by default. Set `DSH_SERVER_DEVICE_PAIRING_ENABLED=0` in `.env` and recreate the container to disable it. This clears pairing recovery records. Revoke existing relationships separately.
 
-Each instance has one Web login (`DSH_SERVER_ACCOUNT`) and supports multiple paired devices. Either the Host or the phone must already have an active registration under that account. If both devices are new, sign in and register either one before scanning. Each confirmation authorizes only that pair. Restoring a revoked relationship requires explicit pairing again.
+Each account supports multiple paired devices. Either the Host or the phone must already have an active registration. If both are registered they must have the same owner. If both devices are new, sign in and register either one before scanning. Each confirmation authorizes only that pair. Restoring a revoked relationship requires explicit pairing again.
 
 The self-hosted Server no longer creates independent `device_only` accounts. Upgrades retain their device identities but reject their credentials and never transfer the devices to the configured account.
 
-**Stop the Server and back up the data volume before upgrading.** Startup migrates the state file to v2. Older builds reject it. To roll back, stop the Server and restore the backup, including its original authorization and revocation state. Never edit the version number manually.
-
-The single-process Server encrypts short-lived pairing records with a key derived separately from the configured password. Restarting with unchanged credentials preserves the original deadlines and token pairs. Changing the password clears recovery records and invalidates device tokens.
+The single-process Server encrypts short-lived pairing records with a key derived separately from the configured password. Restarting with unchanged credentials preserves the original deadlines and token pairs.
 
 ## Refresh response recovery
 
@@ -52,34 +57,20 @@ The command renews credentials for the existing Host identity and preserves its 
 
 ## Docker deployment
 
-Deploy the latest official image (`latest`):
-
-```text
-ghcr.io/liguobao/ds-harness-remote/server:latest
-```
+Build this checkout for multi-account support. The upstream prebuilt image does not include this administration interface.
 
 ```bash
 cd apps/server
-cp .env.example .env
-# Edit .env: set your account, password, and public URL
-docker compose pull server
-docker compose up -d --no-build server
+cp -n .env.example .env
+# Configure the administrator, a strong password and the public URL in .env
+docker compose up -d --build server
 ```
 
-Open <http://localhost:8080>. Device credentials persist in the `server-data` volume. Stop the service with `docker compose down`.
-
-To update to the latest published image, run these commands in the same directory, keeping your `.env` and existing data volume:
-
-```bash
-docker compose pull server
-docker compose up -d --no-build server
-```
-
-`latest` tracks the most recent image published by the Tag workflow, rather than the main branch. To build from the current source instead, run `docker compose up -d --build server`.
+Open <http://localhost:8080>. Keep the `server-data` volume and existing `.env` when rebuilding after a source update. Stop with `docker compose down`.
 
 If an image fails to resolve `@ds-harness-remote/protocol` (`@dsh-remote/protocol` in older images), update the source and rebuild with `docker compose build --no-cache server && docker compose up -d server`. The image explicitly includes the compiled protocol package and checks the Server import graph during the build. Rebuilding preserves the data volume.
 
-The GitHub Tag workflow publishes a multi-platform production image for `linux/amd64` and `linux/arm64`. Docker automatically selects the matching architecture when pulling the image. Put an HTTPS reverse proxy in front of it instead of exposing the Node listener directly to the public internet.
+Put an HTTPS reverse proxy in front of it instead of exposing the Node listener directly to the public internet.
 
 ### Blank page or static assets returning 403
 
@@ -89,7 +80,7 @@ The GitHub Tag workflow publishes a multi-platform production image for `linux/a
 DSH_SERVER_PUBLIC_URL=https://remote.example.com
 ```
 
-Apply it with `docker compose up -d --force-recreate server`; `docker compose restart` does not update environment variables. Add `--no-build` when using a prebuilt image. Keep the existing data volume; do not run `down -v`.
+Apply it with `docker compose up -d --force-recreate server`; `docker compose restart` does not update environment variables. Keep the existing data volume; do not run `down -v`.
 
 If JS/CSS returns 403 with `AUTH_INVALID` in the JSON response, compare this setting with the request's `Origin`. The Server checks origins before serving static assets, so the HTML may load while JS/CSS is rejected. The browser then reports an `application/json` MIME error and displays a blank page. Do not change MIME types or remove origin checks to bypass this. If the response comes from the reverse proxy, check its access rules; preserve the browser's original `Origin` header.
 
@@ -185,16 +176,6 @@ Apply the change with `docker compose up -d --force-recreate server`; `docker co
 - Single-process operation with persistent data. Device credentials survive restarts; Web users sign in again. Changing the password requires devices to reauthorize.
 
 Tests: `pnpm --filter @ds-harness-remote/server test`. Cross-machine and long-running validation remain pending. UI sources: [web/UPSTREAM.md](web/UPSTREAM.md).
-
-## FAQ
-
-### Will this repository open source the current full Server Web?
-
-Not for now. The product shape of Server Web is still being worked out and will continue to evolve with that direction. This repository only promises to maintain the small self-hosted version described above.
-
-### Why are multi-account support, full membership, and Remote Web not included?
-
-These capabilities are not especially difficult to build, but users have different scenarios and trade-offs, so it is reasonable to adapt them to your own needs. Remote Web may be added to this Server after it becomes stable; there is no fixed schedule.
 
 ## Release Tag checks
 

@@ -2,9 +2,16 @@
 
 [English](README.md) · **中文**
 
-单账号 Remote Server，支持 WebRTC（LAN / P2P / TURN）与端到端加密 Relay，环境变量配置账号密码，Web 提供首页、登录和设备状态页。Server 不包含在 Host 插件 bundle 中，需要单独部署。
+此版本支持多账号、设备管理、WebRTC（LAN / P2P / TURN）和端到端加密 Relay。Server 需独立于 Host 插件部署。Web 不提供远程会话界面。
 
-当前版本定位为继续维护的最小自部署 Server。完整 Server Web 的产品形态仍在调整，暂不承诺在本仓库开源当前或未来的完整站点。
+## 账号与管理后台
+
+1. 在 `.env` 中设置唯一管理员 `DSH_SERVER_ACCOUNT` 和 `DSH_SERVER_PASSWORD`。已有部署沿用原账号，升级前请先停服并备份数据卷和原配置。
+2. 登录后，在“我的设备”点击“管理后台”（`/app/admin`）。用邮箱和至少 12 个字符的初始密码创建普通账号。邮箱按小写保存，不发送邮件，不开放自行注册。请通过安全渠道交付初始密码。
+3. 普通用户在“我的设备”中修改密码，再让 Host 和客户端登录自己的账号。管理员可以搜索账号、停用或启用、重置密码、查看设备及在线状态，并永久撤销设备。管理员身份不授予跨账号连接权限。
+4. 停用、重置或修改普通账号密码会清除该账号的 Web 会话和设备令牌，断开服务器控制连接。启用后需重新登录，扫码受限设备需重新配对。已有设备归属和撤销记录保留。管理员密码只能通过环境变量更换，重启后管理员设备需要重新授权，普通用户设备令牌保留，所有短期配对恢复记录会清空。
+
+**升级与回滚**　旧版 v1 数据沿用原有 v2 迁移。首次创建普通账号时状态文件升级为 v3，旧版无法读取。此后不可更改 `DSH_SERVER_ACCOUNT`，配置不符时服务拒绝启动。回滚需要停服并恢复升级前的备份。状态文件包含加盐的 scrypt 密码校验值，请限制文件和备份的访问权限。
 
 ## 自部署页面
 
@@ -16,13 +23,11 @@
 
 [扫码配对](../../docs/device-pairing-v1.md)默认开启。需要关闭时在 `.env` 中设置 `DSH_SERVER_DEVICE_PAIRING_ENABLED=0` 并重新创建容器。关闭后会清除配对恢复记录，已授权设备仍需单独解绑。
 
-每个实例只有一个 Web 登录账号（`DSH_SERVER_ACCOUNT`），可以配对多台设备。扫码时，Host 和手机至少有一台已在该账号下登记且未被撤销。如果两台都是新设备，请先在任一端登录该账号并登记设备，再扫码。每次确认只授权本次配对的两台设备。单独解绑后须重新扫码确认，普通登录不会恢复关系。
+每个账号可配对多台设备。扫码时，Host 和手机至少有一台已在有效账号下登记且未被撤销。两端都已登记时必须属于同一账号。如果两台都是新设备，请先在任一端登录该账号并登记设备，再扫码。每次确认只授权本次配对的两台设备。单独解绑后须重新扫码确认，普通登录不会恢复关系。
 
 自部署 Server 不再创建独立的 `device_only` 账号。升级后保留这类旧设备的身份记录，但旧凭据不能继续使用，设备也不会自动转入部署者账号。
 
-**升级前停服并备份数据卷。** 首次启动自动将状态文件升级至 v2，旧版 Server 无法读取。回滚需停服并恢复升级前备份。不要手工修改版本号。恢复备份会还原当时的授权和撤销状态。
-
-单进程 Server 将短期配对记录加密保存在状态文件中，密钥由配置密码独立派生。保持账号和密码不变时，重启后可在原有期限内继续配对或取回同一份凭据。换密码会清除恢复记录并使原设备令牌失效。
+单进程 Server 将短期配对记录加密保存在状态文件中，密钥由配置密码独立派生。保持账号和密码不变时，重启后可在原有期限内继续配对或取回同一份凭据。
 
 ## 刷新响应丢失恢复
 
@@ -57,34 +62,21 @@ DSH_REMOTE_SERVER=https://remote.example.com \
 
 ## Docker 部署
 
-使用官方最新版镜像（`latest`）：
-
-```text
-ghcr.io/liguobao/ds-harness-remote/server:latest
-```
+多账号功能需使用本分支源码构建。上游预构建镜像不包含本分支的管理后台。
 
 ```bash
 cd apps/server
-cp .env.example .env
-# 编辑 .env，设置账号、密码和访问地址
-docker compose pull server
-docker compose up -d --no-build server
+# 仅首次部署时复制，升级时保留原 .env
+cp -n .env.example .env
+# 编辑 .env，设置管理员账号、强密码和访问地址
+docker compose up -d --build server
 ```
 
-打开 <http://localhost:8080>。设备凭据保存在 `server-data` 卷；停止使用 `docker compose down`。
-
-更新到最新发布的镜像，在同一目录执行（保留 `.env` 和现有数据卷）：
-
-```bash
-docker compose pull server
-docker compose up -d --no-build server
-```
-
-`latest` 指向最近一次 Tag 工作流发布的镜像，不跟随 main 分支。若要从当前源码自行构建，执行 `docker compose up -d --build server`。
+打开 <http://localhost:8080>。账号和设备保存在 `server-data` 卷。更新源码后再次运行上述构建命令。停止服务使用 `docker compose down`，保留数据卷。
 
 若镜像启动时无法解析 `@ds-harness-remote/protocol`（旧镜像为 `@dsh-remote/protocol`），更新源码后执行 `docker compose build --no-cache server && docker compose up -d server`。镜像显式包含 protocol 编译产物，并在构建阶段校验 Server 的模块加载；重建会保留数据卷。
 
-GitHub Tag 工作流发布包含 `linux/amd64` 和 `linux/arm64` 的多架构生产镜像，拉取时 Docker 自动选择匹配的架构。生产环境应使用 HTTPS 反向代理，不要直接把 Node 监听端口暴露到公网。
+生产环境应使用 HTTPS 反向代理，不要直接把 Node 监听端口暴露到公网。
 
 ### 页面白屏或静态资源返回 403
 
@@ -94,7 +86,7 @@ GitHub Tag 工作流发布包含 `linux/amd64` 和 `linux/arm64` 的多架构生
 DSH_SERVER_PUBLIC_URL=https://remote.example.com
 ```
 
-修改后执行 `docker compose up -d --force-recreate server`；仅 `docker compose restart` 不会更新环境变量。使用预构建镜像时可加 `--no-build`。保留现有数据卷，不要执行 `down -v`。
+修改后执行 `docker compose up -d --force-recreate server`；仅 `docker compose restart` 不会更新环境变量。保留现有数据卷，不要执行 `down -v`。
 
 如果 JS/CSS 返回 403，且响应 JSON 中为 `AUTH_INVALID`，优先核对上述配置与请求的 `Origin`。Server 在静态资源处理前执行 origin 校验；因此首页可能打开，JS/CSS 却被拒绝，浏览器随后报告 MIME 为 `application/json` 并白屏。不要通过修改 MIME 或删除 origin 校验来绕过。若响应来自反向代理，则检查代理访问规则；代理应保留浏览器原始 `Origin`。
 
@@ -190,16 +182,6 @@ DSH_SERVER_TRUSTED_PROXY_IPS=172.18.0.2,2001:db8::2
 - 单进程运行；持久化保存 `data` 目录。重启后设备凭据保留，Web 需重新登录；修改密码后设备需重新授权。
 
 验证：`pnpm --filter @ds-harness-remote/server test`。真实跨机与长期连接仍待回归。UI 复用来源见 [web/UPSTREAM.md](web/UPSTREAM.md)。
-
-## 常见问题
-
-### 会开源当前的完整 Server Web 吗？
-
-暂不考虑。Server Web 的产品形态我还在调整，后续会按实际思路继续演进；当前仓库只承诺维护上面介绍的最小自部署版本。
-
-### 为什么没有多账号、完整 membership 和 Remote Web？
-
-这些能力本身实现门槛不高，但不同用户会有不同的场景和取舍，建议按自己的需求修改。Remote Web 稳定后，未来也可能加入当前 Server；目前没有固定时间表。
 
 ## 发布 Tag 检查
 

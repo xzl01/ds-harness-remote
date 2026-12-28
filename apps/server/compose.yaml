@@ -1,6 +1,6 @@
 services:
   server:
-    image: ghcr.io/liguobao/ds-harness-remote/server:latest
+    # Build this checkout. Upstream images cannot read multi-account data.
     build:
       context: ../..
       dockerfile: apps/server/Dockerfile
